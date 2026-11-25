@@ -76,7 +76,8 @@ async function run() {
     await check('Contact form retains code validation',"$('contactCode').required && $('phoneAddDialog').open");
     await evaluate("$('phoneAddDialog').close()");
     await evaluate(`
-        call.stats=async()=>[...call.peers.values()].map(p=>({id:p.id,name:p.name,state:'connected',path:'P2P 直连',protocol:'udp',rttMs:32,media:[]}));call.sendData=()=>true;
+        window.previewLink={rttMs:32,media:[{loss:0,lossMeasured:true}]};
+        call.stats=async()=>[...call.peers.values()].map(p=>({id:p.id,name:p.name,state:'connected',path:'P2P 直连',protocol:'udp',...previewLink}));call.sendData=()=>true;
         phoneController.connected=true;
         phoneController.contacts=new Map([['preview-lin',{id:'preview-lin',name:'小林'}],['preview-qing',{id:'preview-qing',name:'阿青'}],['preview-yuan',{id:'preview-yuan',name:'小远'}]]);
         phoneController.online=id=>id!=='preview-yuan';renderPhone();
@@ -96,7 +97,17 @@ async function run() {
         call.emit('track',{id:'preview-lin',name:'小林',kind:'screen',stream:previewStream});call.emit('data',{id:'preview-lin',name:'小林',data:{type:'state',screen:true,sound:true,mic:true}});
         appendMessage('小林','我把刚刚的资料发给你，等会儿一起看。',Date.now()-80000);appendMessage('我','好，画面和声音都收到了。',Date.now()-40000);
     `);
+    await evaluate(`(async()=>{recentStats=await call.stats();renderNetworkStatus()})()`);
+    await check('Lower left connection status shows measured RTT, loss and path', `$('networkSummary').textContent==='良好 · 32 ms · 丢包 0.0%' && $('connectionLabel').textContent.includes('直连') && $('networkSummary').getBoundingClientRect().left < 35`);
     await shot('08-call');
+    await evaluate("call.signal('disconnected',{cause:'transport close'})");
+    await check('Reconnecting status keeps the room and shared screen', `$('connectionLabel').textContent==='信令重连中' && joined && cards.get('preview-lin').video.srcObject===previewStream && !$('leave').disabled`);
+    await shot('30-network-reconnecting');
+    await evaluate(`(async()=>{previewLink={rttMs:195,media:[{loss:5.2,lossMeasured:true}]};recentStats=await call.stats();call.signal('connected')})()`);
+    await check('High RTT and loss are visible after reconnect', `$('networkSummary').textContent==='较差 · 195 ms · 丢包 5.2%' && document.querySelector('.connection-panel').dataset.network==='poor'`);
+    await shot('31-network-poor');
+    await evaluate(`(async()=>{previewLink={rttMs:32,media:[]};recentStats=await call.stats();renderNetworkStatus()})()`);
+    await check('Missing packet loss data is not presented as zero', `$('networkSummary').textContent==='良好 · 32 ms'`);
     await check('Both volume controls fit above the call dock',"[...cards.get('preview-lin').card.querySelectorAll('.volume-control')].every(el=>el.getBoundingClientRect().bottom<document.querySelector('.call-controls').getBoundingClientRect().top)");
     await evaluate(`(async()=>{
         window.previewAudio=new AudioContext();window.previewDest=previewAudio.createMediaStreamDestination();

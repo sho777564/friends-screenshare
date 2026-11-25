@@ -13,9 +13,10 @@
         'audio-output', 'microphone', 'screen', 'file', 'remote', 'update']);
     const events = new Set(['start', 'ready', 'error', 'fallback', 'joined', 'left', 'state', 'quality', 'cancel', 'stop']);
     const modes = new Set(['manual', 'invite', 'contact-call', 'saved-device', 'default-device']);
-    const states = new Set(['idle', 'incoming', 'outgoing', 'connecting', 'waiting', 'connected', 'completed',
+    const states = new Set(['idle', 'incoming', 'outgoing', 'connecting', 'joining', 'waiting', 'connected', 'completed',
         'new', 'disconnected', 'failed', 'closed', 'recovering', 'crashed', 'killed', 'oom', 'launch-failed',
         'abnormal-exit', 'integrity-failure', 'clean-exit']);
+    const signalCauses = new Set(['ping timeout', 'transport close', 'transport error', 'io server disconnect', 'io client disconnect', 'parse error']);
     const errorNames = new Set(['Error', 'TypeError', 'RangeError', 'ReferenceError', 'SyntaxError', 'AbortError',
         'NotFoundError', 'NotAllowedError', 'NotReadableError', 'OverconstrainedError', 'InvalidStateError',
         'NotSupportedError', 'OperationError', 'SecurityError', 'TimeoutError', 'TransportError']);
@@ -74,6 +75,7 @@
         const entry = { area: record.area, event: record.event };
         if (modes.has(record.mode)) entry.mode = record.mode;
         if (states.has(record.state)) entry.state = record.state;
+        if (record.area === 'signal' && signalCauses.has(record.signalCause)) entry.signalCause = record.signalCause;
         if (reasons.has(record.reason)) entry.reason = record.reason;
         if (errorNames.has(record.errorName)) entry.errorName = record.errorName;
         if (codes.has(record.code)) entry.code = record.code;

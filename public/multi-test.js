@@ -140,6 +140,40 @@ async function run(){const clients=[],managers=[],remotes=[],tracks=[],timers=[]
   await remotes[2].stopControl();
   await until(()=>!granted.size&&remainingCursors?.length===0,'final controller stop cleanup');
   check('Controller initiated stop clears the host grant and all viewer overlays',!remotes[0].hosts.size&&!remotes[2].control);
+  if (!publicSignal) {
+   const host = clients[0], friend = clients[1];
+   const oldId = ids[1];
+   const original = host.peers.get(oldId);
+   const unaffected = host.peers.get(ids[2]);
+   const before = await original.pc.getStats();
+   host.socket.connected = false;
+   host.signal('disconnected', { cause: 'transport close' });
+   host.retirePeer(oldId);
+   await sleep(700);
+   const during = await original.pc.getStats();
+   const continuing = [...during.values()].filter(r => r.type === 'inbound-rtp'
+     && r.bytesReceived > (before.get(r.id)?.bytesReceived ?? r.bytesReceived)).length;
+   check('Losing signaling keeps live video and both audio streams running on the original connection',
+     host.peers.get(oldId) === original && original.retiring && continuing === 3, { continuing });
+
+   host.socket.connected = true;
+   host.signal('joining');
+   ids[1] = 'b-reconnected';
+   friend.socket.id = ids[1];
+   friend.removePeer(ids[0]);
+   const peers = Object.fromEntries(ids.slice(0, 3).map((id, i) => [id, {
+     peer_name: names[i], peer_uuid: clients[i].uuid,
+   }]));
+   await friend.addPeer({ peer_id: ids[0], peers, should_create_offer: false });
+   await host.addPeer({ peer_id: ids[1], peers, should_create_offer: true });
+   host.signal('connected');
+   const replacement = host.peers.get(ids[1]);
+   await until(() => replacement?.pc.connectionState === 'connected' && replacement.channel?.readyState === 'open', 'replacement after signaling reconnect');
+   await until(async () => [...(await replacement.pc.getStats()).values()].filter(r => r.type === 'inbound-rtp' && r.bytesReceived > 0).length === 3, 'all media restored');
+   check('Rejoining with a different signaling ID restores all tracks and leaves the other member connected',
+     !host.peers.has(oldId) && replacement.identity === friend.uuid && host.peers.get(ids[2]) === unaffected
+       && unaffected.pc.connectionState === 'connected');
+  }
   check('No media or signaling errors',errors.length===0,{errors});report.passed=true;
  }catch(error){report.passed=false;report.error=error.stack;}
  finally{for(const r of remotes)await r.close();for(const m of managers)await m.close();for(const c of clients){if(publicSignal)c.leave();else c.resetPeers();}tracks.forEach(t=>t.stop());timers.forEach(clearInterval);await ctx?.close();report.finished=new Date().toISOString();$('results').textContent=JSON.stringify(report,null,2);$('progress').textContent=report.passed?'全部通过':'测试失败';await window.friendsDesktop.saveTest(report);}

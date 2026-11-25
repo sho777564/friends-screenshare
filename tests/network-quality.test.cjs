@@ -107,7 +107,7 @@ test('recovery restarts only the failed peer and stops retrying after removal', 
     assert.equal(restarts, 1);
 });
 
-test('recovery waits for signaling and limits actual ICE restart attempts', async () => {
+test('recovery waits for signaling and backs off without giving up', async () => {
     const call = new Conference({ socketFactory: () => {} });
     let restarts = 0;
     const p = { id: 'peer', polite: false, recoveryAttempts: 0, allIce: [], pc: {
@@ -116,11 +116,79 @@ test('recovery waits for signaling and limits actual ICE restart attempts', asyn
     } };
     call.peers.set(p.id, p);
     call.socket = { connected: false };
-    call.scheduleRecovery = () => {};
+    const delays = [];
+    call.scheduleRecovery = (_, delay) => delays.push(delay);
     call.negotiate = async () => {};
     await call.recoverPeer(p);
     assert.equal(restarts, 0);
     call.socket.connected = true;
     for (let i = 0; i < 6; i++) await call.recoverPeer(p);
-    assert.equal(restarts, 4);
+    assert.equal(restarts, 6);
+    assert.deepEqual(delays, [2000, 4000, 8000, 12000, 16000, 20000, 20000]);
+});
+
+test('recovery replaces an unanswered ICE restart offer', async () => {
+    const call = new Conference({ socketFactory: () => {} });
+    const actions = [];
+    const pc = {
+        connectionState: 'failed', signalingState: 'have-local-offer',
+        getConfiguration: () => ({}), setConfiguration() {},
+        async setLocalDescription({ type }) {
+            actions.push(type);
+            this.signalingState = 'stable';
+        },
+        restartIce() { actions.push('restart'); },
+    };
+    const p = { id: 'peer', polite: false, recoveryAttempts: 0, allIce: [], pc,
+        queue: Promise.resolve(), localOfferAt: Date.now() - 11000 };
+    call.peers.set(p.id, p);
+    call.socket = { connected: true };
+    call.negotiate = async () => actions.push('offer');
+    call.scheduleRecovery = () => {};
+    await call.recoverPeer(p);
+    assert.deepEqual(actions, ['rollback', 'restart', 'offer']);
+    assert.equal(p.localOfferAt, null);
+});
+
+test('signaling reconnect keeps the room and media during the peer grace period', async t => {
+    const handlers = new Map();
+    const messages = [];
+    const socket = {
+        id: 'before', connected: true,
+        on: (event, handler) => handlers.set(event, handler),
+        emit: (event, data) => messages.push([event, data]),
+        removeAllListeners: () => handlers.clear(),
+        disconnect() {},
+    };
+    const call = new Conference({ socketFactory: () => socket, peerGraceMs: 50 });
+    t.after(() => call.leave());
+    await call.join('test-room');
+    handlers.get('connect')();
+    handlers.get('serverInfo')();
+    let closes = 0;
+    const p = { id: 'peer', pc: { connectionState: 'connected', iceConnectionState: 'connected', close() { closes++; } } };
+    call.peers.set(p.id, p);
+    call.applySenderQuality = async () => {};
+    handlers.get('removePeer')({ peer_id: p.id });
+    socket.connected = false;
+    handlers.get('disconnect')('transport close');
+    assert.equal(call.signalState, 'disconnected');
+    assert.equal(call.peers.get(p.id), p);
+    assert.equal(closes, 0);
+
+    socket.connected = true;
+    socket.id = 'after';
+    handlers.get('connect')();
+    handlers.get('serverInfo')();
+    assert.equal(call.signalState, 'connected');
+    assert.deepEqual(messages.map(([event, data]) => [event, data.channel]), [['join', 'test-room'], ['join', 'test-room']]);
+    assert.equal(call.peers.get(p.id), p);
+    await new Promise(resolve => setTimeout(resolve, 65));
+    assert.equal(call.peers.get(p.id), p, 'an active media path outlasts the grace period');
+    assert.equal(closes, 0);
+    p.pc.connectionState = 'failed';
+    p.pc.iceConnectionState = 'failed';
+    await new Promise(resolve => setTimeout(resolve, 80));
+    assert.equal(closes, 1);
+    assert.equal(call.peers.size, 0);
 });

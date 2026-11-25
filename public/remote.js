@@ -8,7 +8,7 @@
     class Remote extends EventTarget{
         constructor(call,native){super();this.call=call;this.native=native;this.hosts=new Map();this.requests=new Map();this.control=null;this.requested=null;this.authorizing=null;this.authorizeCancelled=false;
             call.addEventListener('data',e=>{if(e.detail.data.type==='control')this.receive(e.detail).catch(error=>this.emit('error',{message:error.message}));});
-            call.addEventListener('peerleft',e=>this.removePeer(e.detail.id));native?.onEvent(e=>this.nativeEvent(e));
+            for (const type of ['peerleft', 'peer-detached']) call.addEventListener(type,e=>this.removePeer(e.detail.id));native?.onEvent(e=>this.nativeEvent(e));
             this.pointerUpdates=new Map();
             this.timer=setInterval(()=>{
                 const now=Date.now();
@@ -38,7 +38,7 @@
             finally{this.authorizing=null;this.emit('state');}
         }
         deny(peer=this.pending?.peer){const p=this.requests.get(peer);if(p)this.send(peer,{action:'denied',id:p.id});this.requests.delete(peer);this.emit('state');}
-        async receive({id:peer,name,data}){const m=data.payload;if(m?.v!==2||typeof m.action!=='string'||!this.call.peers.has(peer))return;
+        async receive({id:peer,name,data}){const m=data.payload;const participant=this.call.peers.get(peer);if(m?.v!==2||typeof m.action!=='string'||!participant||participant.retiring)return;
             if(m.action==='request'){
                 if(this.control||this.requested||!this.native||this.hosts.has(peer)||this.requests.has(peer)||this.authorizing?.peer===peer||this.hosts.size+this.requests.size+(this.authorizing?1:0)>=3||typeof m.id!=='string'||!/^[a-f0-9-]{36}$/.test(m.id)){this.send(peer,{action:'denied',id:m.id});return;}
                 this.requests.set(peer,{peer,name:String(name).slice(0,32),id:m.id});this.emit('state');return;

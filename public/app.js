@@ -102,8 +102,9 @@ function syncControls(){
     for(const id of ['deafen','miniDeafen']){$(id).classList.toggle('muted-button',deafened);$(id).setAttribute('aria-label',deafened?'取消耳机静音':'耳机静音');$(id).title=$(id).getAttribute('aria-label')+' · Ctrl+Shift+D';}
     $('share').classList.toggle('share-on',!!display);$('share').title=display?'停止屏幕共享':'共享屏幕';$('share').setAttribute('aria-label',display?'停止屏幕共享':'共享屏幕');
     $('shareSound').classList.toggle('muted-button',!soundEnabled);$('shareSound').title=soundEnabled?'共享声音：开启':'共享声音：静音';buttonIcon('shareSound',soundEnabled?'speaker':'speakerOff');$('shareSound').setAttribute('aria-label',soundEnabled?'静音共享声音':'开启共享声音');
-    for(const id of ['mic','miniMic','share','shareSound','deafen','miniDeafen','leave'])$(id).disabled=!joined;
-    $('joinOpen').hidden=joined;
+    for(const id of ['mic','miniMic','share','shareSound','deafen','miniDeafen'])$(id).disabled=!joined;
+    $('leave').disabled=!joined&&!call.socket;
+    $('joinOpen').hidden=joined||!!call.socket;
     for(const id of ['mic','miniMic'])$(id).setAttribute('aria-pressed',String(!off));
     for(const id of ['deafen','miniDeafen'])$(id).setAttribute('aria-pressed',String(deafened));
     $('share').setAttribute('aria-pressed',String(!!display));
@@ -239,11 +240,68 @@ async function joinRoom(mode='manual'){
         try { await call.join($('room').value.trim()); }
         catch(error){ $('join').disabled=false;diagnostic('room','error',error,{attempt,mode});throw error; }
         void configureOutput(call.socket);
-        $('roomDialog').close();$('leave').disabled=false;
+        $('roomDialog').close();syncControls();
     } finally { roomJoinInProgress=false; }
 }
 $('roomForm').onsubmit=event=>{event.preventDefault();run(joinRoom,'room');};
-call.addEventListener('joined',()=>{diagnostic('room','joined',null,{attempt:roomAttempt});joined=true;$('join').disabled=false;$('roomLabel').textContent=roomName($('room').value)+' / 一起看';$('connectionLabel').textContent='等待朋友加入';$('welcomeTitle').textContent='已加入「一起看」';syncControls();});
+function renderNetworkStatus() {
+    const summary = $('networkSummary');
+    const panel = summary.closest('.connection-panel');
+    const active = [...call.peers.values()];
+    const byId = new Map(recentStats.map(sample => [sample.id, sample]));
+    const connected = active.filter(p => (p.pc.connectionState || byId.get(p.id)?.state) === 'connected');
+    const samples = connected.map(p => byId.get(p.id)).filter(Boolean);
+    const rtts = samples.map(p => p.rttMs).filter(Number.isFinite);
+    const losses = samples.flatMap(p => p.media.map(m => m.lossMeasured ? m.loss : m.remoteLossFresh ? m.remoteLoss : null))
+        .filter(Number.isFinite);
+    const rtt = rtts.length ? Math.max(...rtts) : null;
+    const loss = losses.length ? Math.max(...losses) : null;
+    const poor = rtt >= 180 || loss >= 5;
+    const warning = rtt >= 90 || loss >= 2;
+    const metrics = rtt !== null || loss !== null;
+    let title = '尚未连接';
+    let description = '通话后显示网络质量';
+    let tone = '';
+
+    if (call.signalState === 'disconnected' || call.signalState === 'error' || joined && call.signalState === 'joining') {
+        title = connected.length ? '信令重连中' : '正在恢复连接';
+        description = connected.length ? '媒体仍连接，正在恢复房间信令' : '正在等待网络恢复';
+        tone = 'retry';
+    } else if (joined) {
+        const recovering = active.some(p => p.retiring || ['failed','disconnected'].includes(p.pc.connectionState));
+        const relays = samples.filter(p => p.path === 'TURN 中继').length;
+        title = recovering ? '正在恢复成员连接' : connected.length
+            ? '已连接 ' + connected.length + '/' + active.length + ' 位' + (relays ? ' · ' + relays + ' 路中继' : samples.some(p => p.path === 'P2P 直连') ? ' · 直连' : '')
+            : active.length ? '正在连接朋友' : '等待朋友加入';
+        description = connected.length ? '正在测量网络质量' : active.length ? '正在建立媒体连接' : '朋友加入后显示网络质量';
+        tone = recovering ? 'retry' : poor ? 'poor' : warning ? 'warning' : '';
+    } else if (call.socket) {
+        title = '正在进入房间';
+        description = '正在连接房间信令';
+    }
+
+    if (metrics) {
+        const grade = poor ? '较差' : warning ? '波动' : '良好';
+        const measurement = [rtt === null ? null : Math.round(rtt) + ' ms',
+            loss === null ? null : '丢包 ' + loss.toFixed(1) + '%'].filter(Boolean).join(' · ');
+        description = grade + ' · ' + measurement;
+    }
+    $('connectionLabel').textContent = title;
+    summary.textContent = description;
+    summary.title = metrics && connected.length > 1 ? '显示各媒体连接采样中的最高延迟和丢包率' : '';
+    panel.dataset.network = tone;
+    panel.classList.toggle('connected', connected.length > 0);
+}
+
+call.addEventListener('joined',()=>{
+    diagnostic('room','joined',null,{attempt:roomAttempt});
+    joined=true;
+    $('join').disabled=false;
+    $('roomLabel').textContent=roomName($('room').value)+' / 一起看';
+    $('welcomeTitle').textContent='已加入「一起看」';
+    renderNetworkStatus();
+    syncControls();
+});
 call.addEventListener('join-failure',({detail})=>{
     roomJoinFailure=detail.message;
     diagnostic('room','error',null,{attempt:roomAttempt,reason:detail.reason});
@@ -251,18 +309,13 @@ call.addEventListener('join-failure',({detail})=>{
 });
 call.addEventListener('signal',({detail})=>{
     if(detail.state==='error')diagnostic('signal','error',detail.error,{attempt:roomAttempt,reason:'network'});
-    else diagnostic('signal','state',null,{attempt:roomAttempt,state:detail.state});
+    else diagnostic('signal','state',null,{attempt:roomAttempt,state:detail.state,signalCause:detail.cause});
+    renderNetworkStatus();
 });
-call.addEventListener('status',event=>{
-    const message=event.detail.message;
-    if(message.includes('已连接同学')){$('connectionLabel').textContent='语音已连接';}
-    else if(message.includes('暂时断开'))$('connectionLabel').textContent='正在重新连接';
-    else if(message.includes('无法连接')){$('connectionLabel').textContent='连接失败，可重试';$('join').disabled=false;toast(message,true);}
-    document.querySelector('.connection-panel').classList.toggle('connected',message.includes('已连接同学'));
-});
+for (const event of ['peer', 'connection', 'peer-detached']) call.addEventListener(event, renderNetworkStatus);
 call.addEventListener('error',e=>reportError('peer',e.detail.error||e.detail.message,e.detail.message,{attempt:roomAttempt}));
 call.addEventListener('warning',e=>reportError('peer',e.detail.message,e.detail.message,{attempt:roomAttempt}));
-call.addEventListener('left',()=>{diagnostic('room','left',null,{attempt:roomAttempt});joined=false;$('join').disabled=false;$('connectionLabel').textContent='已断开';document.querySelector('.connection-panel').classList.remove('connected');$('welcomeTitle').textContent='准备加入房间';mediaCleanup=releaseMedia();mediaCleanup.catch(error=>reportError('room',error));syncControls();});
+call.addEventListener('left',()=>{diagnostic('room','left',null,{attempt:roomAttempt});joined=false;recentStats=[];$('join').disabled=false;renderNetworkStatus();$('welcomeTitle').textContent='准备加入房间';mediaCleanup=releaseMedia();mediaCleanup.catch(error=>reportError('room',error));syncControls();});
 async function enumerate(){
     const devices=await navigator.mediaDevices.enumerateDevices();
     for(const [id,kind,label] of [['input','audioinput','系统默认麦克风'],['output','audiooutput','系统默认扬声器']]){
@@ -626,10 +679,7 @@ call.addEventListener('connection', ({ detail }) => diagnostic('peer','state',nu
 call.addEventListener('peerleft', ({ detail }) => {
     lastVoiceSample.delete(detail.id);
     diagnostic('peer','left',null,{attempt:roomAttempt});
-    if(joined&&!call.peers.size){
-        $('connectionLabel').textContent='等待朋友加入';
-        document.querySelector('.connection-panel').classList.remove('connected');
-    }
+    renderNetworkStatus();
     shareLog.connection(detail.id, 'left');
     shareLog.end(detail.id, 'peer-left');
     syncShareLogControls();
@@ -716,7 +766,12 @@ setInterval(async()=>{
     if(statsBusy)return;statsBusy=true;
     try{
         const captureSettings=display?.getVideoTracks()[0]?.getSettings();if(captureSettings)$('captureStats').textContent=captureSettings.width+'×'+captureSettings.height+' · '+fmt(captureSettings.frameRate)+' fps 采集';
-        const peers=await call.stats();recentStats=peers;$('stats').replaceChildren();
+        const socket = call.socket;
+        const peers = await call.stats();
+        if (call.socket !== socket) return;
+        recentStats=peers;
+        renderNetworkStatus();
+        $('stats').replaceChildren();
         recordVoiceQuality(peers);
         await call.adaptVideo(peers);
         if (shareLog.active.size) {
@@ -725,14 +780,6 @@ setInterval(async()=>{
                 roomMembers: call.peers.size + 1, activeShares: shareLog.active.size, fileTransfers,
                 signal: call.socket?.connected ? 'connected' : 'disconnected', capture: shareCapture(), quality: quality(),
             });
-        }
-        const currentPeers=peers.filter(p=>call.peers.has(p.id));
-        const connected=currentPeers.filter(p=>p.state==='connected'),relays=connected.filter(p=>p.path==='TURN 中继').length;
-        if(joined){
-            $('connectionLabel').textContent=connected.length
-                ? '已连接 '+connected.length+'/'+currentPeers.length+' 位 · '+(relays?relays+' 路中继':'全部直连')
-                : currentPeers.length ? '正在连接朋友' : '等待朋友加入';
-            document.querySelector('.connection-panel').classList.toggle('connected',connected.length>0);
         }
         for(const peer of peers){const box=document.createElement('div');box.className='stat-peer';const title=document.createElement('strong');title.textContent=peer.name+' · '+peer.path+' / '+peer.protocol.toUpperCase()+' · RTT '+fmt(peer.rttMs)+' ms';box.append(title);
             if(display){const line=document.createElement('div');line.className='stat-line';

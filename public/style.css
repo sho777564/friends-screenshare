@@ -32,6 +32,7 @@
   --selected:#29292f;
   --track:#414148;
   --green:#79ba9b;
+  --amber:#e1ba77;
   --red:#e68c95
 }
 * {
@@ -457,6 +458,22 @@ button svg,[data-icon] svg {
   color:var(--quiet);
   font-size:10px;
   margin:6px 0 0 13px
+}
+.connection-panel .network-summary {
+  min-height:15px;
+  font-size:11px;
+  font-variant-numeric:tabular-nums;
+  color:var(--muted)
+}
+.connection-panel[data-network=retry] .dot {
+  background:var(--amber)
+}
+.connection-panel[data-network=retry] .connection-title strong,
+.connection-panel[data-network=warning] .network-summary {
+  color:var(--amber)
+}
+.connection-panel[data-network=poor] .network-summary {
+  color:var(--red)
 }
 .user-panel {
   display:flex;

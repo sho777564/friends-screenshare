@@ -219,20 +219,36 @@
             this.streams = { voice: null, sound: null, screen: null };
             this.previous = new Map();
             this.socket = null;
+            this.signalState = 'idle';
+            this.peerGraceMs = options.peerGraceMs ?? 15000;
             this.iceFallbackDelay=options.iceFallbackDelay??6000;
             this.iceTransportPolicy=options.iceTransportPolicy||'all';
         }
         emit(type, detail) { this.dispatchEvent(new CustomEvent(type, { detail })); }
         log(message) { this.emit('status', { message }); }
+        signal(state, detail = {}) {
+            this.signalState = state;
+            this.emit('signal', { state, ...detail });
+        }
         async join(room) {
             if (this.socket) throw new Error('已经在房间中，请先离开。');
             if (!/^[A-Za-z0-9_-]{3,100}$/.test(room)) throw new Error('房间号请用 3–100 位英文字母、数字、短横线。');
             this.room = room;
-            const socket = this.socketFactory(SIGNAL, { transports: ['websocket'], timeout: 15000, reconnection: true, reconnectionDelayMax: 4000 });
+            const socket = this.socketFactory(SIGNAL, {
+                transports: ['websocket', 'polling'], tryAllTransports: true, timeout: 8000,
+                reconnection: true, reconnectionDelay: 500, reconnectionDelayMax: 4000, reconnectionAttempts: Infinity,
+            });
             this.socket = socket;
+            let signalId;
+            this.signal('connecting');
             socket.on('connect', () => {
-                this.emit('signal', { state: 'connected' });
-                this.resetPeers();
+                if (signalId && signalId !== socket.id) {
+                    for (const id of this.peers.keys()) this.retirePeer(id);
+                } else {
+                    for (const p of this.peers.values()) this.scheduleRecovery(p, 0);
+                }
+                signalId = socket.id;
+                this.signal('joining');
                 this.log('信令已连接，正在加入房间…');
                 socket.emit('join', {
                     channel: room, channel_password: '', peer_uuid: this.uuid, peer_name: this.name,
@@ -242,18 +258,26 @@
                     peer_rec_status: false, peer_privacy_status: false, userAgent: navigator.userAgent,
                 });
             });
-            socket.on('serverInfo', () => { this.log('已进入房间，等待同学加入'); this.emit('joined', { room }); });
+            socket.on('serverInfo', () => {
+                this.signal('connected');
+                this.log('已进入房间，等待同学加入');
+                this.emit('joined', { room });
+            });
             socket.on('addPeer', config => this.addPeer(config).catch(e => this.fail(e)));
-            socket.on('removePeer', ({ peer_id }) => this.removePeer(peer_id));
+            socket.on('removePeer', ({ peer_id }) => this.retirePeer(peer_id));
             socket.on('sessionDescription', data => this.receiveDescription(data).catch(e => this.fail(e)));
             socket.on('iceCandidate', data => this.receiveIce(data).catch(e => this.fail(e)));
-            socket.on('disconnect', () => {
-                this.emit('signal', { state: 'disconnected' });
-                this.log('信令暂时断开，正在重连；已有媒体连接保留');
+            const rejectConnection = () => {
+                this.emit('join-failure', { reason: 'room-rejected', message: '信令服务结束了连接，请重新加入房间。' });
+                this.leave();
+            };
+            socket.on('disconnect', cause => {
+                this.signal('disconnected', { cause });
+                if (cause === 'io server disconnect') rejectConnection();
             });
             socket.on('connect_error', error => {
-                this.emit('signal', { state: 'error', error });
-                this.log('无法连接公共信令，请检查网络；不会自动改动代理。');
+                this.signal('error', { error });
+                if (socket.active === false) rejectConnection();
             });
             for (const event of ['unauthorized', 'roomNotAllowed', 'roomIsLocked', 'roomIsJoinLocked', 'roomTimeLimitReached', 'kickOut']) {
                 socket.on(event, () => {
@@ -268,9 +292,18 @@
         fail(error) { console.error(error); this.emit('error', { message: error.message || String(error), error }); }
         async addPeer(config) {
             const id = config.peer_id;
-            if (this.peers.has(id)) return;
-            if(config.should_create_offer&&Object.keys(config.peers||{}).length>MAX_PARTICIPANTS){this.emit('warning',{message:'房间已满，最多 4 人（包含自己），请使用其他房间'});this.leave();return;}
-            if (this.peers.size >= MAX_PARTICIPANTS-1) { this.log('房间已满，最多 4 人'); return; }
+            const identity = config.peers?.[id]?.peer_uuid;
+            const current = this.peers.get(id);
+            if (current && !current.retiring) return;
+            if(config.should_create_offer&&Object.keys(config.peers||{}).length>MAX_PARTICIPANTS){this.emit('warning',{message:'房间已满，最多 4 人（包含自己），请使用其他房间'});if(!this.peers.size)this.leave();return;}
+            for (const old of this.peers.values()) {
+                if (old.retiring && (old.id === id || (old.identity && old.identity === identity))) this.removePeer(old.id);
+            }
+            if (this.peers.size >= MAX_PARTICIPANTS-1) {
+                const retired = [...this.peers.values()].find(peer => peer.retiring);
+                if (retired) this.removePeer(retired.id);
+                else { this.log('房间已满，最多 4 人'); return; }
+            }
             const allIce=config.iceServers||[];
             const pc = new RTCPeerConnection({ iceServers: directIceServers(allIce), bundlePolicy: 'max-bundle',iceTransportPolicy:this.iceTransportPolicy });
             const p = {
@@ -279,13 +312,12 @@
                 settingAnswer: false, ice: [], incoming: {}, tx: {}, queue: Promise.resolve(),allIce,wantsIceRestart:false,
                 videoBudget: new VideoBudget(), recoveryAttempts: 0,
             };
-            const identity = config.peers?.[id]?.peer_uuid;
             if (/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(identity || '')) p.identity = identity;
             this.peers.set(id, p);
             for(const other of this.peers.values())if(other!==p)this.applySenderQuality(other).catch(error=>this.fail(error));
             this.emit('peer', { id, name: p.name });
             pc.onicecandidate = event => {
-                if (event.candidate) this.socket?.emit('relayICE', { peer_id: id, ice_candidate: event.candidate.toJSON() });
+                if (event.candidate && this.canSignal(p)) this.socket.emit('relayICE', { peer_id: id, ice_candidate: event.candidate.toJSON() });
             };
             pc.ontrack = event => {
                 const kind = KINDS.find(key => p.tx[key] === event.transceiver) || KINDS[Number(event.transceiver.mid)];
@@ -302,6 +334,7 @@
                     p.recoveryTimer = null;
                     p.recoveryAttempts = 0;
                     p.wantsIceRestart = false;
+                    p.wasConnected = true;
                     this.log('已连接同学');
                 } else if (pc.connectionState === 'disconnected' || pc.connectionState === 'failed') {
                     this.scheduleRecovery(p, pc.connectionState === 'failed' ? 0 : 4000);
@@ -332,43 +365,53 @@
                 p.tx.screen.setCodecPreferences(codecOrder(caps.codecs, preference));
             }
         }
+        canSignal(p) {
+            return this.peers.get(p.id) === p && !p.retiring && this.socket?.connected;
+        }
         async enableRelayFallback(p){
-            if(!this.peers.has(p.id)||p.pc.connectionState==='closed'||['connected','completed'].includes(p.pc.iceConnectionState))return;
+            if(this.peers.get(p.id)!==p||p.retiring||p.pc.connectionState==='closed'||['connected','completed'].includes(p.pc.iceConnectionState))return;
             p.pc.setConfiguration({...p.pc.getConfiguration(),iceServers:p.allIce});
             if(!p.polite){p.wantsIceRestart=true;await this.restartForRelay(p);}
         }
         async restartForRelay(p){
-            if(!p.wantsIceRestart||p.makingOffer||p.pc.signalingState!=='stable'||!this.socket?.connected)return;
+            if(!p.wantsIceRestart||p.makingOffer||p.pc.signalingState!=='stable'||!this.canSignal(p))return;
             p.wantsIceRestart=false;p.pc.restartIce();await this.negotiate(p);
         }
         scheduleRecovery(p, delay) {
-            if (this.peers.get(p.id) !== p) return;
-            if (p.polite) {
+            if (this.peers.get(p.id) !== p || p.retiring || p.recoveryTimer) return;
+            if (!['disconnected', 'failed', 'connecting'].includes(p.pc.connectionState)) return;
+            if (p.polite && !p.recoveryAttempts) {
                 p.pc.setConfiguration({ ...p.pc.getConfiguration(), iceServers: p.allIce });
-                return;
+                delay = Math.max(delay, 10000);
             }
-            if (p.recoveryTimer || p.recoveryAttempts >= 4) return;
             p.recoveryTimer = setTimeout(() => {
                 p.recoveryTimer = null;
                 this.recoverPeer(p).catch(error => this.fail(error));
             }, delay);
         }
         async recoverPeer(p) {
-            if (this.peers.get(p.id) !== p || !['disconnected', 'failed', 'connecting'].includes(p.pc.connectionState)) return;
-            if (p.polite || p.recoveryAttempts >= 4) return;
-            if (!this.socket?.connected || p.pc.signalingState !== 'stable' || p.makingOffer) {
-                this.scheduleRecovery(p, 2000);
-                return;
-            }
-            p.recoveryAttempts++;
-            p.pc.setConfiguration({ ...p.pc.getConfiguration(), iceServers: p.allIce });
-            p.wantsIceRestart = true;
-            this.emit('connection', { id: p.id, state: 'recovering' });
-            this.log('连接中断，正在自动恢复（' + p.recoveryAttempts + '/4）');
+            if (this.peers.get(p.id) !== p || p.retiring || !['disconnected', 'failed', 'connecting'].includes(p.pc.connectionState)) return;
+            let retryDelay = 2000;
             try {
+                if (this.canSignal(p) && p.pc.signalingState === 'have-local-offer' && !p.makingOffer
+                    && p.localOfferAt && Date.now() - p.localOfferAt >= 10000) {
+                    p.queue = p.queue.catch(() => {}).then(async () => {
+                        if (!this.canSignal(p) || p.pc.signalingState !== 'have-local-offer' || !p.localOfferAt || Date.now() - p.localOfferAt < 10000) return;
+                        await p.pc.setLocalDescription({ type: 'rollback' });
+                        p.localOfferAt = null;
+                    });
+                    await p.queue;
+                }
+                if (!this.canSignal(p) || p.pc.signalingState !== 'stable' || p.makingOffer || p.pc.connectionState === 'connected') return;
+                p.recoveryAttempts++;
+                retryDelay = Math.min(20000, 4000 * p.recoveryAttempts);
+                p.pc.setConfiguration({ ...p.pc.getConfiguration(), iceServers: p.allIce });
+                p.wantsIceRestart = true;
+                this.emit('connection', { id: p.id, state: 'recovering' });
+                this.log('媒体连接中断，正在自动恢复');
                 await this.restartForRelay(p);
             } finally {
-                if (p.pc.connectionState !== 'connected') this.scheduleRecovery(p, Math.min(20000, 4000 * p.recoveryAttempts));
+                this.scheduleRecovery(p, retryDelay);
             }
         }
         encodingQuality(p) {
@@ -432,6 +475,8 @@
                     p.friendRequests = data.friendRequests === 1;
                     if (/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(data.identity || '')) p.identity = data.identity;
                     this.emit('compatibility', { id: p.id, version: data.version, control: data.control });
+                } else if (data.type === 'peer-leaving') {
+                    if (this.peers.get(p.id) === p) this.removePeer(p.id);
                 } else if (data.type === 'viewer' && typeof data.video === 'boolean') {
                     if (p.remoteVideoEnabled === data.video) return;
                     p.remoteVideoEnabled = data.video;
@@ -482,11 +527,14 @@
             return p.pc.createDataChannel('friends-file-v1:'+id,{ordered:true});
         }
         async negotiate(p) {
+            if (!this.canSignal(p)) return;
             try {
                 p.makingOffer = true;
                 const offer = await p.pc.createOffer();
+                if (!this.canSignal(p)) return;
                 await p.pc.setLocalDescription({ type: offer.type, sdp: tuneSdp(offer.sdp, this.encodingQuality(p)) });
-                this.socket?.emit('relaySDP', { peer_id: p.id, session_description: p.pc.localDescription.toJSON() });
+                p.localOfferAt = Date.now();
+                if (this.canSignal(p)) this.socket.emit('relaySDP', { peer_id: p.id, session_description: p.pc.localDescription.toJSON() });
             } finally { p.makingOffer = false; }
         }
         receiveDescription({ peer_id, session_description }) {
@@ -494,14 +542,16 @@
             if (!p) return Promise.resolve();
             p.queue = p.queue.catch(() => {}).then(async () => {
                 const pc = p.pc, d = session_description;
-                if (!d || !['offer', 'answer'].includes(d.type)) return;
+                if (p.retiring || this.peers.get(peer_id) !== p || !d || !['offer', 'answer'].includes(d.type)) return;
+                if (d.type === 'answer' && pc.signalingState !== 'have-local-offer') return;
                 const ready = !p.makingOffer && (pc.signalingState === 'stable' || p.settingAnswer);
                 const collision = d.type === 'offer' && !ready;
                 p.ignoreOffer = !p.polite && collision;
                 if (p.ignoreOffer) return;
                 p.settingAnswer = d.type === 'answer';
-                await pc.setRemoteDescription(d);
-                p.settingAnswer = false;
+                try { await pc.setRemoteDescription(d); }
+                finally { p.settingAnswer = false; }
+                p.localOfferAt = null;
                 for (const candidate of p.ice.splice(0)) await pc.addIceCandidate(candidate);
                 if (d.type === 'offer') {
                     // Reuse the offer's transceivers on the answerer. Preallocating
@@ -518,7 +568,7 @@
                     this.setCodecs(p);
                     const answer = await pc.createAnswer();
                     await pc.setLocalDescription({ type: answer.type, sdp: tuneSdp(answer.sdp, this.encodingQuality(p)) });
-                    this.socket?.emit('relaySDP', { peer_id: p.id, session_description: pc.localDescription.toJSON() });
+                    if (this.canSignal(p)) this.socket.emit('relaySDP', { peer_id: p.id, session_description: pc.localDescription.toJSON() });
                 }
                 await this.applySenderQuality(p);
                 await this.restartForRelay(p);
@@ -527,7 +577,7 @@
         }
         async receiveIce({ peer_id, ice_candidate }) {
             const p = this.peers.get(peer_id);
-            if (!p || p.ignoreOffer) return;
+            if (!p || p.retiring || p.ignoreOffer) return;
             if (!p.pc.remoteDescription) { p.ice.push(ice_candidate); return; }
             await p.pc.addIceCandidate(ice_candidate);
         }
@@ -587,10 +637,29 @@
                 if (codecChanged) { this.setCodecs(p); if (p.pc.signalingState === 'stable') await this.negotiate(p); }
             }
         }
+        retirePeer(id) {
+            const p = this.peers.get(id);
+            if (!p || p.retiring) return;
+            if (!p.wasConnected && p.pc.connectionState !== 'connected') {
+                this.removePeer(id);
+                return;
+            }
+            p.retiring = true;
+            clearTimeout(p.recoveryTimer);
+            const checkMedia = () => {
+                if (this.peers.get(id) !== p) return;
+                const live = p.pc.connectionState === 'connected' && ['connected', 'completed'].includes(p.pc.iceConnectionState);
+                if (live) p.retireTimer = setTimeout(checkMedia, this.peerGraceMs);
+                else this.removePeer(id);
+            };
+            p.retireTimer = setTimeout(checkMedia, this.peerGraceMs);
+            this.emit('peer-detached', { id });
+        }
         removePeer(id) {
             const p = this.peers.get(id); if (!p) return;
             clearTimeout(p.fallbackTimer);
             clearTimeout(p.recoveryTimer);
+            clearTimeout(p.retireTimer);
             p.pc.onconnectionstatechange = null;
             p.pc.close(); this.peers.delete(id); this.previous.delete(id);
             for(const other of this.peers.values())this.applySenderQuality(other).catch(error=>this.fail(error));
@@ -598,7 +667,9 @@
         }
         resetPeers() { for (const id of [...this.peers.keys()]) this.removePeer(id); }
         leave() {
+            for (const id of this.peers.keys()) this.sendPeerData(id, { type:'peer-leaving' });
             const socket = this.socket; this.socket = null;
+            this.signalState = 'idle';
             socket?.removeAllListeners(); socket?.disconnect();
             this.resetPeers(); this.emit('left', {});
         }
@@ -640,6 +711,7 @@
                     media.push({ kind, direction: outgoing ? 'send' : 'receive', width: r.frameWidth, height: r.frameHeight,
                         fps, bitrate, codec: codec?.mimeType, fmtp: codec?.sdpFmtpLine,
                         limitation: r.qualityLimitationReason || '', loss: !outgoing && total ? intervalLost / total * 100 : 0,
+                        lossMeasured: !outgoing && total > 0,
                         jitterMs: r.jitter === undefined ? null : r.jitter * 1000,
                         remoteLoss: Number.isFinite(feedback?.fractionLost) ? Math.max(0, feedback.fractionLost * 100) : undefined,
                         remoteLossFresh: Number.isFinite(feedback?.fractionLost) && feedback.timestamp !== old?.feedbackTimestamp,
