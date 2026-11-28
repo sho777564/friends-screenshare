@@ -772,6 +772,10 @@ setInterval(async()=>{
         recentStats=peers;
         renderNetworkStatus();
         $('stats').replaceChildren();
+        for (const sample of peers) {
+            const peer = call.peers.get(sample.id);
+            if (peer) void call.checkScreenRoute(peer, sample).catch(error => diagnostic('peer', 'error', error, { attempt: roomAttempt }));
+        }
         recordVoiceQuality(peers);
         await call.adaptVideo(peers);
         if (shareLog.active.size) {

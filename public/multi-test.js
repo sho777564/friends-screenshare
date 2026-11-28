@@ -145,6 +145,20 @@ async function run(){const clients=[],managers=[],remotes=[],tracks=[],timers=[]
    const oldId = ids[1];
    const original = host.peers.get(oldId);
    const unaffected = host.peers.get(ids[2]);
+   const viewerPeer = friend.peers.get(ids[0]);
+   const iceUser = pc => pc.localDescription.sdp.match(/^a=ice-ufrag:(.+)$/m)[1];
+   const beforeRestart = iceUser(viewerPeer.pc);
+   const badScreen = { rttMs:466, media:[{kind:'screen',direction:'receive',bitrate:24000,lossMeasured:true,loss:12.5}] };
+   const start = Date.now() - 32000;
+   for (let i = 0; i < 16; i++) await friend.checkScreenRoute(viewerPeer, badScreen, start+i*2000);
+   await until(() => iceUser(viewerPeer.pc) !== beforeRestart && viewerPeer.pc.signalingState === 'stable'
+     && viewerPeer.pc.connectionState === 'connected', 'quality-driven ICE restart');
+   const pre = await viewerPeer.pc.getStats();
+   await until(async () => [...(await viewerPeer.pc.getStats()).values()].filter(r =>
+     r.type === 'inbound-rtp' && r.bytesReceived > (pre.get(r.id)?.bytesReceived ?? r.bytesReceived)).length === 3,
+     'media after renegotiation');
+   check('A viewer on a persistently poor route renews ICE on the same live connection with all three media tracks',
+     friend.peers.get(ids[0]) === viewerPeer && host.peers.get(ids[2]) === unaffected && original.channel.readyState === 'open');
    const before = await original.pc.getStats();
    host.socket.connected = false;
    host.signal('disconnected', { cause: 'transport close' });

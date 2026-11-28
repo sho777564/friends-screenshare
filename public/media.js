@@ -422,6 +422,50 @@
             const ceiling = Math.min(maximum, Math.max(bitrate, probe));
             return { ...quality, ...videoProfile(quality, bitrate, this.tracks.screen?.getSettings()), bitrate: ceiling / 1_000_000 };
         }
+        async checkScreenRoute(p, sample, now = Date.now()) {
+            if (!this.canSignal(p) || p.pc.connectionState !== 'connected') {
+                p.routeSamples = [];
+                return;
+            }
+            // Only cancel our own unanswered quality probe, never a newer offer.
+            if (p.routeOffer && now >= p.routeOffer.expires) {
+                const sdp = p.routeOffer.sdp;
+                p.routeOffer = null;
+                p.queue = p.queue.catch(() => {}).then(async () => {
+                    if (this.canSignal(p) && !p.makingOffer && p.pc.signalingState === 'have-local-offer' && p.pc.localDescription?.sdp === sdp) {
+                        await p.pc.setLocalDescription({ type: 'rollback' });
+                        p.localOfferAt = null;
+                    }
+                });
+                await p.queue;
+            }
+            if (now < (p.nextRouteCheck || 0) || p.makingOffer || p.pc.signalingState !== 'stable') return;
+            const incoming = sample.media.find(m => m.kind === 'screen' && m.direction === 'receive' && m.bitrate > 0);
+            if (!incoming || !incoming.lossMeasured || !Number.isFinite(sample.rttMs)) {
+                p.routeSamples = [];
+                return;
+            }
+            // Allow a few good samples in a bad run. A slow RTT by itself is normal on long-haul calls.
+            const count = p.polite ? 16 : 12;
+            const history = p.routeSamples ||= [];
+            if (history.length && now - history[history.length - 1].at > 5000) history.length = 0;
+            history.push({ at: now, bad: sample.rttMs >= 250 && incoming.loss >= 5 });
+            if (history.length > count) history.shift();
+            if (history.length < count || now - history[0].at < (count - 1) * 1500
+                || history.filter(s => s.bad).length < Math.ceil(count * 2 / 3)) return;
+
+            history.length = 0;
+            const repeated = p.nextRouteCheck && now < p.nextRouteCheck + 180000;
+            p.routeRetryDelay = repeated ? Math.min(720000, (p.routeRetryDelay || 90000) * 2) : 180000;
+            p.nextRouteCheck = now + p.routeRetryDelay;
+            p.pc.setConfiguration({ ...p.pc.getConfiguration(), iceServers: p.allIce });
+            p.pc.restartIce();
+            this.emit('connection', { id: p.id, state: 'route-probe' });
+            await this.negotiate(p);
+            if (p.pc.signalingState === 'have-local-offer') {
+                p.routeOffer = { sdp: p.pc.localDescription.sdp, expires: now + 15000 };
+            }
+        }
         async adaptVideo(stats) {
             const screen = this.tracks.screen;
             if (!this.quality.adaptive || !screen) return;
@@ -544,6 +588,14 @@
                 const pc = p.pc, d = session_description;
                 if (p.retiring || this.peers.get(peer_id) !== p || !d || !['offer', 'answer'].includes(d.type)) return;
                 if (d.type === 'answer' && pc.signalingState !== 'have-local-offer') return;
+                // The remote viewer may detect loss that our own statistics cannot see.
+                const previousIce = pc.remoteDescription?.sdp?.match(/^a=ice-ufrag:(.+)$/m)?.[1];
+                if (d.type === 'offer' && previousIce && d.sdp?.match(/^a=ice-ufrag:(.+)$/m)?.[1] !== previousIce
+                    && pc.connectionState === 'connected') {
+                    p.nextRouteCheck = Date.now() + 180000;
+                    p.routeSamples = [];
+                    pc.setConfiguration({ ...pc.getConfiguration(), iceServers: p.allIce });
+                }
                 const ready = !p.makingOffer && (pc.signalingState === 'stable' || p.settingAnswer);
                 const collision = d.type === 'offer' && !ready;
                 p.ignoreOffer = !p.polite && collision;
@@ -552,6 +604,7 @@
                 try { await pc.setRemoteDescription(d); }
                 finally { p.settingAnswer = false; }
                 p.localOfferAt = null;
+                p.routeOffer = null;
                 for (const candidate of p.ice.splice(0)) await pc.addIceCandidate(candidate);
                 if (d.type === 'offer') {
                     // Reuse the offer's transceivers on the answerer. Preallocating
@@ -730,7 +783,10 @@
                 }
                 this.previous.set(p.id, now);
                 const local = pair && reports.get(pair.localCandidateId), remote = pair && reports.get(pair.remoteCandidateId);
-                if (p.selectedPair && pair?.id && p.selectedPair !== pair.id) p.videoBudget = new VideoBudget();
+                if (p.selectedPair && pair?.id && p.selectedPair !== pair.id) {
+                    p.videoBudget = new VideoBudget();
+                    p.routeSamples = [];
+                }
                 p.selectedPair = pair?.id;
                 output.push({ id: p.id, name: p.name, state: p.pc.connectionState,
                     iceState: p.pc.iceConnectionState, relayProtocol: local?.relayProtocol || remote?.relayProtocol,
