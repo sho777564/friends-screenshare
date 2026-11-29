@@ -896,7 +896,7 @@ setInterval(async()=>{
         $('advice').textContent=constrained?'这一路可用上行偏低，正在降低视频发送目标，给语音和共享声音留出空间。':peers.some(p=>p.path==='TURN 中继')?'当前媒体经过公共中继，其路径和带宽可能限制画质。':'静止画面低帧率可能正常，请在游戏或视频运动时查看实际帧率。';
     }catch(error){console.warn(error);}finally{statsBusy=false;}
 },2000);
-if(native)native.info().then(info=>{desktopInfo=info;showMaximized(info.maximized);if(info.localPreview)document.title='同屏 · 功能预览';$('nativeBadge').textContent=info.localPreview?'功能预览':'Windows 桌面版 · '+info.version;$('engineInfo').textContent='Electron '+info.electron+' · Chromium '+info.chrome+' · Windows '+info.windows;});
+if(native)native.info().then(info=>{desktopInfo=info;showMaximized(info.maximized);if(info.localPreview)document.title='同屏 · 功能预览';$('nativeBadge').textContent=info.localPreview?'功能预览':'Windows 桌面版 · '+info.version;$('aboutVersion').textContent=info.version+' · Windows';$('engineInfo').textContent='Electron '+info.electron+' · Chromium '+info.chrome+' · Windows '+info.windows;});
 else{$('nativeBadge').textContent='网页预览 · 防回音共享请用桌面版';$('engineInfo').textContent='当前为浏览器预览。完整的系统声音排除需要桌面版。';}
 $('copyVideoDiagnostic').onclick=()=>run(async()=>{
     const captureSettings=display?.getVideoTracks()[0]?.getSettings();
