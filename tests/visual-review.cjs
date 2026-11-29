@@ -61,6 +61,8 @@ async function run() {
     await evaluate(`window.countLitBars=()=>[...$('connectionDetails').children].filter(bar=>getComputedStyle(bar).backgroundColor===getComputedStyle($('connectionDetails')).color).length;void 0`);
     await check('Waiting for a call leaves all signal bars dim', "countLitBars()===0");
     await shot('01-idle');
+    await check('Waiting UI removes duplicate room, invitation and chat text',
+        "!$('roomLabel') && !$('networkSummary') && $('emptyPeer').textContent.trim()==='复制邀请链接' && !$('messages').textContent.trim()");
     await check('Idle primary action and invitation are visible',"!$('joinOpen').hidden && $('emptyInvite').getBoundingClientRect().height>0");
     await check('Icon-only call dock retains accessible button names', "['mic','deafen','share','shareSound','leave'].every(id=>$(id).getAttribute('aria-label')) && !document.querySelector('.control-item > span, .controls-labels, #phoneStatus, .header-subtitle, .tips-line')");
     await evaluate("$('lobbyVideo').click()");
@@ -112,12 +114,20 @@ async function run() {
         ['01   Collect the ideas','02   Make something useful','03   Share it with friends'].forEach((text,i)=>{paint.fillStyle='#c5ced1';paint.fillRect(65,205+i*135,34,34);paint.fillStyle='#36434b';paint.font='22px Segoe UI';paint.fillText(text,120,231+i*135);paint.fillStyle='#a4afb3';paint.font='15px Segoe UI';paint.fillText('A little progress, every day.',120,266+i*135);});
         paint.fillStyle='#354d47';paint.fillRect(884,203,330,394);paint.fillStyle='#8ca59a';paint.beginPath();paint.arc(1050,398,100,0,Math.PI*2);paint.fill();paint.fillStyle='#d6ded5';paint.font='italic 36px Georgia';paint.fillText('Less, but better.',924,550);
         window.previewStream=previewCanvas.captureStream(30);
+        display=previewStream;$('localVideo').srcObject=previewStream;$('welcomeTitle').textContent='已加入「一起看」';
+        syncControls();renderNetworkStatus();
+    `);
+    await check('Solo sharing retains the invitation action and usable chat composer',
+        "!$('localLive').hidden && $('emptyInvite').getBoundingClientRect().height>0 && !$('chatInput').disabled && $('connectionLabel').textContent==='等待朋友加入'");
+    await shot('34-clean-solo-share');
+    await evaluate(`
+        display=null;$('localVideo').srcObject=null;syncControls();
         call.peers.set('preview-lin',{id:'preview-lin',name:'小林',identity:'preview-lin',controlProtocol:2,pc:{close(){}}});call.emit('peer',{id:'preview-lin',name:'小林'});
         call.emit('track',{id:'preview-lin',name:'小林',kind:'screen',stream:previewStream});call.emit('data',{id:'preview-lin',name:'小林',data:{type:'state',screen:true,sound:true,mic:true}});
         appendMessage('小林','我把刚刚的资料发给你，等会儿一起看。',Date.now()-80000);appendMessage('我','好，画面和声音都收到了。',Date.now()-40000);
     `);
     await evaluate(`(async()=>{recentStats=await call.stats();renderNetworkStatus()})()`);
-    await check('Lower left connection status shows measured RTT, loss and path', `$('networkSummary').textContent==='良好 · 32 ms · 丢包 0.0%' && $('connectionLabel').textContent.includes('直连') && $('networkSummary').getBoundingClientRect().left < 35`);
+    await check('Lower left connection status shows measured RTT, loss and path', `$('connectionDetails').title.includes('良好 · 32 ms · 丢包 0.0%') && $('connectionLabel').textContent.includes('直连')`);
     await check('Good media lights all four bars', "countLitBars()===4");
     await evaluate("$('connectionDetails').click()");
     await check('Signal button opens network details', "!$('statsPanel').hidden && $('connectionDetails').getAttribute('aria-expanded')==='true'");
@@ -132,7 +142,7 @@ async function run() {
     await evaluate(`(async()=>{previewLink={rttMs:195,media:[{loss:5.2,lossMeasured:true}]};recentStats=await call.stats();call.signal('connected')})()`);
     await check('One bad measurement does not collapse a healthy signal', 'countLitBars()>=3');
     await evaluate("signalHistory.delete(call.peers.get('preview-lin'));sampleTrend()");
-    await check('High RTT and loss are visible after reconnect', `$('networkSummary').textContent==='较差 · 195 ms · 丢包 5.2%' && document.querySelector('.connection-panel').dataset.network==='poor'`);
+    await check('High RTT and loss are visible after reconnect', `$('connectionDetails').title.includes('较差 · 195 ms · 丢包 5.2%') && document.querySelector('.connection-panel').dataset.network==='poor'`);
     await check('Poor media lights only one bar', "countLitBars()===1");
     await shot('31-network-poor');
     await evaluate(`previewLink.media=[
@@ -152,7 +162,7 @@ async function run() {
     }
     await evaluate(`(async()=>{previewLink={rttMs:32,media:[]};recentStats=await call.stats();renderNetworkStatus()})()`);
     await evaluate("signalHistory.delete(call.peers.get('preview-lin'));sampleTrend()");
-    await check('Missing packet loss data is not presented as zero', `$('networkSummary').textContent==='良好 · 32 ms'`);
+    await check('Missing packet loss data is not presented as zero', `$('connectionDetails').title.includes('良好 · 32 ms') && !$('connectionDetails').title.includes('丢包')`);
     await check('Both volume controls fit above the call dock',"[...cards.get('preview-lin').card.querySelectorAll('.volume-control')].every(el=>el.getBoundingClientRect().bottom<document.querySelector('.call-controls').getBoundingClientRect().top)");
     await evaluate(`(async()=>{
         window.previewAudio=new AudioContext();window.previewDest=previewAudio.createMediaStreamDestination();

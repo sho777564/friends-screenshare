@@ -486,26 +486,11 @@ button.phone-copy[hidden] { display:none }
 .connected strong {
   color:var(--green)
 }
-.connection-panel p {
-  color:var(--quiet);
-  font-size:10px;
-  margin:6px 0 0 13px
-}
-.connection-panel .network-summary {
-  min-height:15px;
-  font-size:11px;
-  font-variant-numeric:tabular-nums;
-  color:var(--muted)
-}
 .connection-panel[data-network=retry] .dot {
   background:var(--amber)
 }
-.connection-panel[data-network=retry] .connection-title strong,
-.connection-panel[data-network=warning] .network-summary {
+.connection-panel[data-network=retry] .connection-title strong {
   color:var(--amber)
-}
-.connection-panel[data-network=poor] .network-summary {
-  color:var(--red)
 }
 .user-panel {
   display:flex;
@@ -796,38 +781,10 @@ button.phone-copy[hidden] { display:none }
 }
 .waiting-content {
   display:flex;
-  align-items:center;
-  gap:13px;
+  justify-content:flex-end;
   padding:0 4px
 }
-.waiting-content>span {
-  width:38px;
-  height:38px;
-  display:flex;
-  align-items:center;
-  justify-content:center;
-  border:1px solid var(--line-strong);
-  border-radius:8px;
-  color:var(--faint);
-  flex:none
-}
-.waiting-content>span svg {
-  width:18px;
-  height:18px
-}
-.waiting-content h2 {
-  color:var(--muted);
-  font-weight:500;
-  font-size:11px;
-  margin:0
-}
-.waiting-content p {
-  font-size:10px;
-  color:var(--quiet);
-  margin:0
-}
 .waiting-content button {
-  margin-left:auto;
   display:flex;
   align-items:center;
   gap:8px;
@@ -1202,27 +1159,14 @@ input[type=range]:focus-visible {
   min-height:60px
 }
 .chat-start {
-  padding:34px 0;
-  color:var(--quiet);
-  font-size:10px;
-  line-height:1.8
-}
-.chat-start>span {
-  display:block;
-  margin-bottom:15px
+  padding-top:34px
 }
 .chat-start>span svg {
   display:block;
   width:24px;
   height:24px;
   color:var(--faint);
-  stroke-width:1.3;
-  margin-bottom:15px
-}
-.chat-start strong {
-  color:var(--muted);
-  font-size:11px;
-  font-weight:500
+  stroke-width:1.3
 }
 .message {
   margin:15px 0 0;
@@ -2133,9 +2077,6 @@ progress::-webkit-progress-value {
   .call-welcome h1 {
     font-size:22px
   }
-  .waiting-content p {
-    display:none
-  }
   .tile-mixer {
     gap:12px
   }
@@ -2170,9 +2111,6 @@ progress::-webkit-progress-value {
   .call-controls {
     padding-bottom:12px
   }
-  .waiting-content p {
-    display:block
-  }
 }
 @media(max-width:760px) {
   .channels {
@@ -2202,9 +2140,6 @@ progress::-webkit-progress-value {
   }
   .controls-cluster {
     gap:10px
-  }
-  .waiting-content p {
-    display:none
   }
   .settings-nav {
     width:172px

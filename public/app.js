@@ -34,7 +34,6 @@ let localShareId = null;
 const query=new URLSearchParams(location.search);
 $('room').value=query.get('room')||localStorage.getItem('friendsPinnedRoom')||'';
 $('name').value=localStorage.getItem('friendsV2Name')||'同学';
-let roomDefaults=null;
 const roomBoot=fetch('room-defaults.json').then(r=>{if(!r.ok)throw new Error('无法读取常用房间');return r.json();}).then(data=>{
     if(data.id===''){
         let id=localStorage.getItem('friendsGeneratedRoom');
@@ -44,11 +43,10 @@ const roomBoot=fetch('room-defaults.json').then(r=>{if(!r.ok)throw new Error('�
         }
         data={id};
     }
-    if(!FriendsRooms.valid(data.id))throw new Error('常用房间配置无效');roomDefaults=data;
+    if(!FriendsRooms.valid(data.id))throw new Error('常用房间配置无效');
     $('room').value=FriendsRooms.chooseRoom(query.get('room'),localStorage.getItem('friendsPinnedRoom'),data.id);
-    $('roomLabel').textContent=roomName($('room').value)+' / 一起看';return data;
+    return data;
 });
-function roomName(room){return room===roomDefaults?.id?'好友房间':'常用房间';}
 function save(){localStorage.setItem('friendsV2Settings',JSON.stringify(settings));}
 const diagnostic=(area,event,error,context)=>window.FriendsDiagnostics?.record(area,event,error,context);
 function toast(message,offerLog=false){
@@ -264,8 +262,8 @@ function measuredLoss(peer) {
     return losses.length ? Math.max(...losses) : null;
 }
 function renderNetworkStatus() {
-    const summary = $('networkSummary');
-    const panel = summary.closest('.connection-panel');
+    const meter = $('connectionDetails');
+    const panel = meter.closest('.connection-panel');
     const active = [...call.peers.values()];
     const byId = new Map(recentStats.map(sample => [sample.id, sample]));
     const connected = active.filter(p => (p.pc.connectionState || byId.get(p.id)?.state) === 'connected');
@@ -280,7 +278,7 @@ function renderNetworkStatus() {
     const warning = rtt >= 90 || loss >= 2;
     const metrics = rtt !== null || loss !== null;
     let title = '尚未连接';
-    let description = '通话后显示网络质量';
+    let description = '';
     let tone = '';
 
     if (call.signalState === 'disconnected' || call.signalState === 'error' || joined && call.signalState === 'joining') {
@@ -293,7 +291,7 @@ function renderNetworkStatus() {
         title = recovering ? '正在恢复成员连接' : connected.length
             ? '已连接 ' + connected.length + '/' + active.length + ' 位' + (relays ? ' · ' + relays + ' 路中继' : samples.some(p => p.path === 'P2P 直连') ? ' · 直连' : '')
             : active.length ? '正在连接朋友' : '等待朋友加入';
-        description = connected.length ? '正在测量网络质量' : active.length ? '正在建立媒体连接' : '朋友加入后显示网络质量';
+        description = connected.length ? '正在测量网络质量' : active.length ? '正在建立媒体连接' : '';
         tone = recovering ? 'retry' : poor ? 'poor' : warning ? 'warning' : '';
     } else if (call.socket) {
         title = '正在进入房间';
@@ -308,12 +306,9 @@ function renderNetworkStatus() {
         description = grade + ' · ' + measurement;
     }
     $('connectionLabel').textContent = title;
-    const meter = $('connectionDetails');
     meter.dataset.level = String(level);
-    meter.title = title + ' · ' + description + '（点击查看详情）';
-    meter.setAttribute('aria-label', '网络详情，' + title + '，' + (level ? level + '/4 格，' : '') + description);
-    summary.textContent = description;
-    summary.title = metrics && connected.length > 1 ? '显示各媒体连接采样中的最高延迟和丢包率' : '';
+    meter.title = [title, description, '点击查看详情'].filter(Boolean).join(' · ');
+    meter.setAttribute('aria-label', ['网络详情', title, level ? level + '/4 格' : '', description].filter(Boolean).join('，'));
     panel.dataset.network = tone;
     panel.classList.toggle('connected', connected.length > 0);
 }
@@ -322,7 +317,6 @@ call.addEventListener('joined',()=>{
     diagnostic('room','joined',null,{attempt:roomAttempt});
     joined=true;
     $('join').disabled=false;
-    $('roomLabel').textContent=roomName($('room').value)+' / 一起看';
     $('welcomeTitle').textContent='已加入「一起看」';
     renderNetworkStatus();
     syncControls();
