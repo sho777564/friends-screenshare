@@ -411,6 +411,18 @@ button svg,[data-icon] svg {
   padding:7px;
   font-size:11px;
 }
+button.phone-copy[hidden] { display:none }
+.phone-history {
+  max-height: min(58vh, 440px);
+  overflow: auto;
+  padding-right: 4px;
+}
+.history-contact {
+  min-height: 48px;
+  gap: 10px;
+}
+.history-contact small.missed-call { color: var(--red) }
+.profile-actions { display:flex; flex-wrap:wrap; gap:8px }
 .phone-copy svg {
   width:13px;
   height:13px

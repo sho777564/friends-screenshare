@@ -74,6 +74,22 @@ async function run() {
     await evaluate("settingsTab('shortcuts')");await shot('04-shortcuts');
     await check('Switching settings resets scroll and exposes only the selected section',"[...document.querySelectorAll('[data-settings]')].filter(s=>!s.hidden).length===1 && !document.querySelector('[data-settings=shortcuts]').hidden && document.querySelector('.settings-content').scrollTop===0");
     await evaluate("settingsTab('about')");await shot('05-updates');
+    await check('Profile export, import and pre-update restore are visible in settings',
+        "['backupExport','backupImport','backupRestore'].every(id=>$(id).getBoundingClientRect().height>0)");
+    await check('The guarded native upgrade backup encrypts and reopens the current profile', `(async()=>{
+        const saved=FriendsProfile.capture(localStorage,true);
+        await native.profile.beforeUpdate(saved);
+        const restored=await native.profile.restore();
+        return JSON.stringify(restored)===JSON.stringify(saved)
+            && restored.identity?.id===phoneController.self.id;
+    })()`);
+    await evaluate(`window.testHistoryId=crypto.randomUUID();
+        phoneController.history=[{id:testHistoryId,friendId:crypto.randomUUID(),name:'小林',at:Date.now(),incoming:true,outcome:'missed'}];
+        renderPhone();$('settingsDialog').close();$('phoneRecent').click();`);
+    await check('Missed calls are visible in a recents entry with redial availability',
+        "$('phoneRecentLabel').textContent.includes('未接来电') && $('phoneHistoryDialog').open && $('phoneHistoryItems').textContent.includes('小林') && $('phoneHistoryItems').querySelector('button').disabled");
+    await shot('33-recent-calls');
+    await evaluate("$('phoneHistoryDialog').close();phoneController.history=[];renderPhone();openSettings('about')");
     await evaluate("$('settingsDialog').close();joinDialog(true)");await shot('06-join');
     await evaluate("$('roomDialog').close();$('phoneAdd').click()");await shot('07-add-contact');
     await check('Contact form retains code validation',"$('contactCode').required && $('phoneAddDialog').open");

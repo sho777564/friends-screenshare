@@ -65,5 +65,5 @@
         }
         forget(peer) { this.sessions.delete(peer); }
     }
-    return { Preferences, identity, validIdentity };
+    return { Preferences, identity, validIdentity, clean };
 });

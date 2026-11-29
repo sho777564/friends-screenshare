@@ -10,6 +10,12 @@ contextBridge.exposeInMainWorld('friendsDesktop',{
         record: record=>ipcRenderer.invoke('diagnostics:record',record),
         export: ()=>ipcRenderer.invoke('diagnostics:export'),
     },
+    profile: {
+        beforeUpdate:profile=>ipcRenderer.invoke('profile:before-update',profile),
+        export:profile=>ipcRenderer.invoke('profile:export',profile),
+        import:()=>ipcRenderer.invoke('profile:import'),
+        restore:()=>ipcRenderer.invoke('profile:restore'),
+    },
     sources:()=>ipcRenderer.invoke('desktop:sources'),
     selectSource:(id,audio)=>ipcRenderer.invoke('desktop:select',id,audio),
     window:action=>ipcRenderer.invoke('desktop:window',action),

@@ -31,8 +31,30 @@
         await b.cancel();await until(()=>!a.pending,'decline');
         check('Declining clears both clients without opening devices',!b.pending&&joins.length===0);
         await a.dial(b.self.id);await until(()=>b.pending?.phase==='incoming','second incoming');
+        const callId=a.pending.id, originalSocketId=a.socket.id;
+        const start=performance.now();
+        a.socket.disconnect();
+        check('A temporary standby connection loss keeps the current call pending',a.pending?.id===callId&&a.pending.recovering);
+        a.socket.connect();
+        await until(()=>a.socket.id&&a.socket.id!==originalSocketId&&a.pending?.id===callId&&!a.pending.recovering
+            &&b.pending?.id===callId&&!b.pending.recovering&&b.owner(a.self.id)===a.socket.id,'same call recovers on a renewed Socket.IO connection');
+        report.reconnectMs=Math.round(performance.now()-start);
+        check('Reconnect resumes the same invitation without joining rooms early',a.pending.phase==='outgoing'&&b.pending.phase==='incoming'&&joins.length===0);
         await b.accept();await until(()=>!a.pending&&!b.pending,'accepted room handshake');
         check('Acceptance joins both people to the same room and saves the new caller',states[0].room===states[1].room&&!!states[0].room&&b.contacts.has(a.self.id));
+        for(const state of states){state.room=null;state.members=1;}
+        await a.dial(b.self.id);
+        await until(()=>b.pending?.phase==='incoming','incoming for final acknowledgment replay');
+        const sendJoined=a.socket.emit.bind(a.socket);
+        a.socket.emit=(event,data)=>event==='cmd'&&data.data?.packet?.body.kind==='joined'?a.socket:sendJoined(event,data);
+        await b.accept();
+        await until(()=>!a.pending&&b.pending?.phase==='waiting','first room acknowledgment is deliberately dropped');
+        a.socket.emit=sendJoined;
+        a.socket.disconnect();
+        a.socket.connect();
+        await until(()=>!b.pending,'room acknowledgment replay after reconnect');
+        check('Losing the final room acknowledgment does not strand the recipient',
+            a.history[0]?.id===b.history[0]?.id&&a.history[0]?.outcome==='accepted'&&b.history[0]?.outcome==='accepted');
         states[1].members=2;
         const group=states[1].room;
         await c.dial(b.self.id);await until(()=>b.pending?.phase==='incoming','third participant');
@@ -64,6 +86,8 @@
         await a.dial(b.self.id);await until(()=>b.pending?.phase==='incoming','timeout incoming');
         await until(()=>!a.pending&&!b.pending,'unanswered timeout');
         check('An unanswered call times out and clears the recipient',!b.pending);
+        check('A missed call and unanswered outgoing call are each logged once',b.history[0]?.outcome==='missed'&&a.history[0]?.outcome==='unanswered'
+            && b.history[0].id===a.history[0].id);
         b.stop();await until(()=>!a.online(b.self.id),'offline contact');
         let refused=false;try{await a.dial(b.self.id);}catch{refused=true;}
         check('Offline contacts cannot start a hanging call',refused&&!a.pending);

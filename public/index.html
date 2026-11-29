@@ -38,6 +38,7 @@
               <button id="phoneAdd" class="icon-button" title="添加联系人" aria-label="添加联系人" data-icon="plus" disabled></button>
             </div>
             <div id="phoneContacts"></div>
+            <button id="phoneRecent" class="phone-copy" hidden><span data-icon="phone"></span><span id="phoneRecentLabel">最近通话</span></button>
             <button id="phoneCopy" class="phone-copy" disabled><span data-icon="copy"></span>复制我的好友码</button>
           </section>
         </div>
@@ -440,6 +441,15 @@
             <p class="hint">自动安装会等到空闲时进行。手动安装会结束当前通话。安装会备份旧文件并重新打开同屏。</p>
           </div>
           <p id="engineInfo" class="hint">正在读取音频引擎…</p>
+          <div id="profileBackup" class="settings-group" hidden>
+            <h3>好友与音量备份</h3>
+            <p class="muted">导出好友、备注和音量。升级前保存的本机备份也可以在这里恢复。</p>
+            <div class="profile-actions">
+              <button id="backupExport" type="button">导出配置</button>
+              <button id="backupImport" type="button">导入配置</button>
+              <button id="backupRestore" type="button">恢复升级前配置</button>
+            </div>
+          </div>
           <button id="exportDiagnostic">导出诊断日志</button>
           <p class="hint">记录最近的连接和设备错误。导出时会去掉房间号、设备 ID 和文件路径。</p>
           <button id="diagnosticsOpen">打开音频诊断</button>
@@ -483,6 +493,21 @@
         <button id="friendRequestDecline" type="button">拒绝</button>
       </div>
     </dialog>
+    <dialog id="phoneHistoryDialog" class="room-dialog" aria-labelledby="phoneHistoryHeading">
+      <button class="dialog-close" data-close="phoneHistoryDialog" aria-label="关闭"><span data-icon="close"></span></button>
+      <h2 id="phoneHistoryHeading">最近通话</h2>
+      <div id="phoneHistoryItems" class="phone-history"></div>
+    </dialog>
+    <dialog id="profileRestoreDialog" class="room-dialog" aria-labelledby="profileRestoreTitle">
+      <form id="profileRestoreForm" method="dialog">
+        <h2 id="profileRestoreTitle">恢复好友与音量</h2>
+        <p id="profileRestoreText" class="muted"></p>
+        <div class="phone-call-actions">
+          <button type="submit" value="restore" class="primary">确认并重新加载</button>
+          <button type="submit" value="cancel">取消</button>
+        </div>
+      </form>
+    </dialog>
     <dialog id="phoneCallDialog" class="phone-call-dialog" aria-labelledby="phoneCallTitle">
       <div id="phoneCallAvatar" class="call-avatar" aria-hidden="true">同</div>
       <h2 id="phoneCallTitle">同屏来电</h2>
@@ -518,6 +543,8 @@
     <script src="phone.js"></script>
     <script src="phone-ui.js"></script>
     <script src="friend-menu.js"></script>
+    <script src="profile.js"></script>
+    <script src="profile-backup.js"></script>
     <script src="update-ui.js"></script>
   </body>
 </html>

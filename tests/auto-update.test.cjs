@@ -7,7 +7,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 const script = fs.readFileSync(path.join(__dirname, '../public/update-ui.js'), 'utf8');
-function fixture({ disabled = false, rejectInstall = false } = {}) {
+function fixture({ disabled = false, rejectInstall = false, beforeUpdate } = {}) {
     const effects = [];
     const timers = new Map();
     const nodes = new Map();
@@ -24,7 +24,8 @@ function fixture({ disabled = false, rejectInstall = false } = {}) {
         transfers: { items: new Map() }, remoteSession: { hosts: new Map(), requests: new Map() },
         phoneController: { stop: () => effects.push('phone-stop'), start: () => effects.push('phone-start'), cancel: () => effects.push('phone-cancel') },
         toast: () => {}, leaveRoom: () => effects.push('leave-room'), run: fn => fn().catch(() => {}),
-        native: { updates: {
+        FriendsProfile: {capture:()=>({format:'friends-profile'})},
+        native: { profile:beforeUpdate&&{beforeUpdate}, updates: {
             status: async () => ({ state: 'idle' }), onStatus: () => {},
             check: async () => { effects.push('check'); return { state: 'available', version: '2.6.3' }; },
             download: async automatic => { effects.push(automatic ? 'auto-download' : 'manual-download'); return { state: 'ready', version: '2.6.3', automatic }; },
@@ -88,4 +89,20 @@ test('a helper failure restores call reception and stops repeated automatic rest
     assert.deepEqual(effects, ['check', 'auto-download', 'phone-stop', 'install', 'phone-start']);
     invoke('scheduleAutomaticInstall()');
     assert.equal(fire(4000), false);
+});
+test('automatic install checks for a new call after saving the upgrade backup', async () => {
+    let finishBackup;
+    const { context, effects, invoke } = fixture({
+        beforeUpdate: profile => new Promise(resolve => {
+            assert.equal(profile.format,'friends-profile');
+            finishBackup=resolve;
+        }),
+    });
+    invoke("renderUpdate({state:'ready', version:'2.6.3', automatic:true})");
+    const install=invoke('installPreparedUpdate(true)');
+    context.phoneController.pending={phase:'incoming'};
+    finishBackup();
+    await install;
+    assert.equal(invoke('restartForUpdate'),false);
+    assert.deepEqual(effects,[]);
 });

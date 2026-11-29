@@ -5,6 +5,45 @@ let phoneToneTimer=null;
 let alertedPhoneCall=null;
 let phoneMicSocket=null;
 let lastPhonePhase='idle';
+const historyLabels={accepted:'已接听',missed:'未接来电',unanswered:'无人接听',declined:'已拒绝',busy:'忙线',cancelled:'已取消',failed:'连接失败'};
+const callTime=new Intl.DateTimeFormat('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'});
+
+function renderCallHistory(phone){
+    const recent=$('phoneRecent');
+    recent.hidden=!phone.history.length;
+    const missed=phone.history[0]?.outcome==='missed';
+    $('phoneRecentLabel').textContent=missed?'最近通话 · 未接来电':'最近通话';
+    const dialog=$('phoneHistoryDialog');
+    if(!dialog.open)return;
+    const items=$('phoneHistoryItems');
+    const focusedId=items.contains(document.activeElement)?document.activeElement.dataset.redial:null;
+    items.replaceChildren(...phone.history.map(entry=>{
+        const row=document.createElement('div');
+        row.className='phone-contact history-contact';
+        const contact=phone.contacts.get(entry.friendId);
+        const name=contact?.name||entry.name;
+        const text=document.createElement('div');
+        const title=document.createElement('strong');title.textContent=name;
+        const status=document.createElement('small');
+        status.textContent=(entry.incoming?'来电':'去电')+' · '+historyLabels[entry.outcome]+' · '+callTime.format(entry.at);
+        if(entry.outcome==='missed')status.classList.add('missed-call');
+        text.append(title,status);
+        const redial=document.createElement('button');
+        redial.type='button';redial.dataset.redial=entry.id;redial.textContent='重拨';
+        redial.setAttribute('aria-label','重拨 '+name);
+        redial.disabled=!contact||!phone.online(contact.id)||!!phone.pending;
+        redial.title=contact?(redial.disabled?'当前无法呼叫':'重拨 '+name):'添加此联系人后可以重拨';
+        redial.onclick=()=>{dialog.close();run(()=>phone.dial(contact.id),'phone');};
+        row.append(makeAvatar(name),text,redial);
+        return row;
+    }));
+    if(focusedId)items.querySelector('[data-redial="'+focusedId+'"]')?.focus();
+}
+$('phoneRecent').onclick=()=>{
+    if(!phoneController?.history.length)return;
+    $('phoneHistoryDialog').showModal();
+    renderCallHistory(phoneController);
+};
 
 function stopPhoneTone() {
     clearInterval(phoneToneTimer);phoneToneTimer=null;
@@ -33,6 +72,7 @@ function renderPhone() {
     $('phoneContacts').replaceChildren();
     $('phoneAdd').disabled=!phone;$('phoneCopy').disabled=!phone;
     if(!phone)return;
+    renderCallHistory(phone);
     if(!phone.contacts.size){const hint=document.createElement('p');hint.className='phone-hint';hint.textContent='添加朋友的好友码，以后点名字旁的呼叫即可。';$('phoneContacts').append(hint);}
     for(const contact of phone.contacts.values()) {
         const row=document.createElement('div');row.className='phone-contact';row.classList.toggle('online',phone.online(contact.id));
@@ -45,7 +85,7 @@ function renderPhone() {
         avatar.setAttribute('aria-label','管理联系人 '+contact.name);
         avatar.title='右键管理联系人';
         const label=document.createElement('div');const title=document.createElement('strong');title.textContent=contact.name;
-        const status=document.createElement('small');status.textContent=phone.online(contact.id)?'在线':'离线';label.append(title,status);
+        const status=document.createElement('small');status.textContent=!phone.connected?'连接状态未知':phone.online(contact.id)?'在线':'离线';label.append(title,status);
         const dial=document.createElement('button');dial.textContent='呼叫';dial.title='呼叫 '+contact.name;
         dial.disabled=!phone.online(contact.id)||!!phone.pending;
         dial.onclick=()=>run(()=>phone.dial(contact.id),'phone');
@@ -56,7 +96,7 @@ function renderPhone() {
     }
     if (typeof refreshRoomContactNames === 'function') refreshRoomContactNames();
     const pending=phone.pending;
-    const phase=pending?.phase||'idle';
+    const phase=pending?.recovering?'recovering':pending?.phase||'idle';
     if(phase!==lastPhonePhase){lastPhonePhase=phase;diagnostic('phone','state',null,{state:phase});}
     if(!pending) {
         if($('phoneCallDialog').open)$('phoneCallDialog').close();
@@ -66,14 +106,15 @@ function renderPhone() {
     }
     const incoming=pending.phase==='incoming';
     $('phoneCallAvatar').textContent=Array.from(pending.friend.name||'同')[0];
-    $('phoneCallTitle').textContent=incoming?pending.friend.name+' 正在呼叫你':pending.phase==='outgoing'?'正在呼叫 '+pending.friend.name:'正在连接通话…';
-    $('phoneCallText').textContent=incoming?(pending.unknown?'这是新联系人。添加并接听后，对方会保存在你的联系人中。':'接听后自动进入同一个房间并开启语音。')
+    $('phoneCallTitle').textContent=pending.recovering?'正在恢复呼叫…':incoming?pending.friend.name+' 正在呼叫你':pending.phase==='outgoing'?'正在呼叫 '+pending.friend.name:'正在连接通话…';
+    $('phoneCallText').textContent=pending.recovering?'正在重新联系对方，连接恢复后会继续当前呼叫。':incoming?(pending.unknown?'这是新联系人。添加并接听后，对方会保存在你的联系人中。':'接听后自动进入同一个房间并开启语音。')
         :pending.phase==='outgoing'?'等待对方接听…'
         :pending.phase==='waiting'?'你已进房，正在等待对方加入…':'正在加入房间，请稍候。';
-    $('phoneAccept').hidden=!incoming;$('phoneAccept').textContent=pending.unknown?'添加并接听':'接听';
+    $('phoneAccept').hidden=!incoming;$('phoneAccept').disabled=!!pending.recovering;$('phoneAccept').textContent=pending.unknown?'添加并接听':'接听';
     $('phoneCancel').textContent=incoming?'拒绝':'取消';
+    if($('phoneHistoryDialog').open)$('phoneHistoryDialog').close();
     if(!$('phoneCallDialog').open)$('phoneCallDialog').showModal();
-    if(incoming||pending.phase==='outgoing')void startPhoneTone(incoming);else stopPhoneTone();
+    if(!pending.recovering&&(incoming||pending.phase==='outgoing'))void startPhoneTone(incoming);else stopPhoneTone();
     if(incoming&&alertedPhoneCall!==pending.id){alertedPhoneCall=pending.id;void native?.callAlert?.(true,pending.friend.name);}
 }
 
@@ -111,10 +152,29 @@ async function joinPhoneRoom(room,signal) {
     }
 }
 
-function phoneConnected(){
+function phoneConnected({detail:{friend}}){
     const socket=phoneMicSocket;
     phoneMicSocket=null;
-    toast('通话已接通，可以开始共享屏幕。');
+    const hasMedia=()=>[...call.peers.values()].some(peer=>peer.identity===friend.id&&peer.pc.connectionState==='connected');
+    if(hasMedia())toast('通话已接通，可以开始共享屏幕。');
+    else {
+        toast('双方已加入房间，正在建立语音连接。');
+        const started=performance.now();
+        const wait=new AbortController();
+        const timeout=setTimeout(()=>{
+            wait.abort();
+            if(joined)toast('还在等待对方的语音连接，可点左下角查看恢复状态。',true);
+        },12000);
+        call.addEventListener('left',()=>{clearTimeout(timeout);wait.abort();},{once:true,signal:wait.signal});
+        const check=()=>{
+            if(!hasMedia())return;
+            clearTimeout(timeout);
+            wait.abort();
+            diagnostic('phone','ready',null,{state:'connected',elapsedMs:performance.now()-started});
+            toast('通话已接通，可以开始共享屏幕。');
+        };
+        for(const type of ['connection','compatibility'])call.addEventListener(type,check,{signal:wait.signal});
+    }
     if(!socket||call.socket!==socket||!joined||rawMic)return;
     micMuted=false;
     void acquireMic(socket).catch(error=>{
@@ -147,6 +207,7 @@ async function startPhone() {
         phoneController.addEventListener('state',renderPhone);
         phoneController.addEventListener('notice',event=>reportError('phone',event.detail.message));
         phoneController.addEventListener('connected',phoneConnected);
+        phoneController.addEventListener('outcome',({detail})=>diagnostic('phone','outcome',null,detail));
         if(!restartForUpdate)phoneController.start();
         renderPhone();
     } catch(error){reportError('phone',error,'呼叫初始化失败');}

@@ -8,6 +8,8 @@
     const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
     const ROOM = /^[A-Za-z0-9_-]{3,100}$/;
     const kinds = ['invite','accepted','joined','declined','busy','cancel','failed'];
+    const outcomes = ['accepted','missed','unanswered','declined','busy','cancelled','failed'];
+    const reconnectGrace = 10000;
     const name = value => String(value || '同学').replace(/[<>&"'\x00-\x1f]/g, '').trim().slice(0,32) || '同学';
     const encode = bytes => btoa(String.fromCharCode(...bytes)).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
     const decode = text => Uint8Array.from(atob(text.replace(/-/g,'+').replace(/_/g,'/')), c => c.charCodeAt(0));
@@ -58,6 +60,14 @@
             this.storage=storage;this.socketFactory=socketFactory;this.getName=getName;this.context=context;this.join=join;this.timeout=timeout;
             this.contacts=new Map();this.peers=new Map();this.rooms=new Set();this.seen=new Map();this.keys=new Map();
             this.socket=null;this.pending=null;this.connected=false;this.sendQueue=Promise.resolve();
+            this.history=[];
+            this.joinReceipts=new Map();
+            try {
+                const saved = JSON.parse(storage.getItem('friendsCallHistory') || '[]');
+                this.history = saved.filter(row => UUID.test(row?.id) && UUID.test(row.friendId)
+                    && Number.isFinite(row.at) && row.at>0 && row.at<=Date.now()+86400000 && outcomes.includes(row.outcome))
+                    .slice(0,25).map(({id,friendId,name:label,at,incoming,outcome}) => ({id,friendId,name:name(label),at,incoming:incoming===true,outcome}));
+            } catch {}
         }
         emit(type,detail={}) { this.dispatchEvent(new CustomEvent(type,{detail})); }
         code() { return contactCode({...this.self,name:name(this.getName())}); }
@@ -122,16 +132,30 @@
                 this.connected=true;this.peers.clear();this.rooms.clear();
                 this.joinInbox(this.self);for(const contact of this.contacts.values())this.joinInbox(contact);this.emit('state');
             });
-            socket.on('disconnect',()=>{this.connected=false;this.peers.clear();this.abort('呼叫信令已断开');this.emit('state');});
-            socket.on('connect_error',()=>{this.connected=false;this.emit('state');});
+            socket.on('disconnect',()=>{
+                this.connected=false;this.peers.clear();
+                this.connectionInterrupted();
+                this.emit('state');
+            });
+            socket.on('connect_error',()=>{this.connected=false;this.connectionInterrupted();this.emit('state');});
             socket.on('addPeer',config=>{
                 const id=config.peers?.[config.peer_id]?.extras?.friends_phone_id;
                 if (UUID.test(id||'') && id!==this.self.id) this.peers.set(config.peer_id,{id});
+                const pending = this.pending;
+                if (pending?.recovering && id === pending.friend.id) {
+                    clearTimeout(pending.reconnectTimer);
+                    pending.recovering = false;
+                    pending.transport.peer = config.peer_id;
+                    if (pending.lastSent) {
+                        const { kind, extra } = pending.lastSent;
+                        void this.sendPending(pending, kind, extra).catch(() => {});
+                    }
+                }
                 this.emit('state');
             });
             socket.on('removePeer',({peer_id})=>{
                 this.peers.delete(peer_id);
-                if (this.pending?.transport.peer===peer_id) this.abort('对方已离线');
+                if (this.pending?.transport.peer===peer_id) this.connectionInterrupted();
                 this.emit('state');
             });
             socket.on('cmd',config=>{this.receive(config).catch(()=>{});});
@@ -163,17 +187,63 @@
         }
         setPending(value) {
             value.controller=new AbortController();
-            value.timer=setTimeout(()=>this.cancel('无人接听').catch(()=>{}),this.timeout);
-            this.pending=value;this.emit('state');
+            value.incoming=value.phase==='incoming';
+            value.started=Date.now();
+            this.pending=value;
+            this.setDeadline(value,this.timeout);
+            this.emit('state');
         }
-        clear(value) {
+        setDeadline(value, time) {
+            clearTimeout(value.timer);
+            value.timer=setTimeout(()=>{
+                const ringing=['incoming','outgoing'].includes(value.phase);
+                if (value.phase==='incoming') this.abort(undefined,'missed');
+                else if (ringing) void this.cancel('无人接听','unanswered').catch(()=>{});
+                else void this.failJoin(value,value.transport,new Error('建立通话超时，请重拨。')).catch(()=>{});
+            },time);
+        }
+        connectionInterrupted() {
+            const pending=this.pending;
+            if (!pending || pending.recovering) return;
+            pending.recovering=true;
+            pending.reconnectTimer=setTimeout(()=>{
+                if (this.pending===pending) this.abort('呼叫连接暂未恢复，可以在最近通话中重拨。','failed');
+            },reconnectGrace);
+            this.emit('state');
+        }
+        async sendPending(pending,kind,extra={}) {
+            const until=Date.now()+reconnectGrace;
+            const {phase,room}=pending;
+            while (this.pending===pending && pending.phase===phase && Date.now()<until) {
+                const peer=this.peers.get(pending.transport.peer)?.id===pending.friend.id
+                    ?pending.transport.peer:this.owner(pending.friend.id);
+                if (this.connected && peer) {
+                    pending.transport.peer=peer;
+                    if (await this.send(pending.friend,{...pending.transport},kind,pending.id,room,extra)) {
+                        if(this.pending===pending&&pending.phase===phase)pending.lastSent={kind,extra};
+                        return true;
+                    }
+                }
+                await new Promise(resolve=>setTimeout(resolve,250));
+            }
+            return false;
+        }
+        clear(value,outcome) {
             if (this.pending!==value) return;
-            clearTimeout(value.timer);this.pending=null;this.emit('state');
+            clearTimeout(value.timer);clearTimeout(value.reconnectTimer);
+            this.pending=null;
+            if (outcomes.includes(outcome)) {
+                const record={id:value.id,friendId:value.friend.id,name:value.friend.name,at:value.started,incoming:value.incoming,outcome};
+                this.history=[record,...this.history.filter(row=>row.id!==record.id)].slice(0,25);
+                try { this.storage.setItem('friendsCallHistory',JSON.stringify(this.history)); } catch {}
+                this.emit('outcome',{outcome,elapsedMs:Date.now()-value.started});
+            }
+            this.emit('state');
         }
-        abort(message) {
+        abort(message,outcome) {
             const pending=this.pending;
             if (!pending) return;
-            pending.controller.abort();this.clear(pending);
+            pending.controller.abort();this.clear(pending,outcome);
             if (message) this.emit('notice',{message});
         }
         async dial(id) {
@@ -185,10 +255,10 @@
             const pending={id:crypto.randomUUID(),friend,room,phase:'outgoing',transport:{room:inboxRoom(friend),peer}};
             this.setPending(pending);
             try {
-                const sent=await this.send(friend,pending.transport,'invite',pending.id,room,{code:this.code(),inRoom:!!context.room});
-                if(!sent)throw new Error('呼叫信令已断开');
+                const sent=await this.sendPending(pending,'invite',{inRoom:!!context.room});
+                if(!sent&&this.pending===pending)throw new Error('呼叫信令已断开');
             } catch(error) {
-                if(this.pending===pending)this.abort();
+                if(this.pending===pending)this.abort(null,'failed');
                 throw error;
             }
         }
@@ -209,7 +279,13 @@
             const transport={room:config.data.room_id,peer:body.replyTo};
             if (body.kind==='cancel') this.seen.set(body.id,Date.now());
             if (body.kind==='invite') {
-                if (config.data.room_id!==inboxRoom(this.self) || this.seen.has(body.id)) return;
+                if (config.data.room_id!==inboxRoom(this.self)) return;
+                if (this.seen.has(body.id)) {
+                    if (this.pending?.id===body.id && this.pending.friend.id===body.from && this.pending.phase==='waiting') {
+                        await this.sendPending(this.pending,'accepted');
+                    }
+                    return;
+                }
                 this.seen.set(body.id,Date.now());
                 for(const [id,at] of this.seen)if(Date.now()-at>120000)this.seen.delete(id);
                 const context=this.context();
@@ -220,9 +296,16 @@
                 return;
             }
             const pending=this.pending;
-            if (!pending || pending.id!==body.id || pending.friend.id!==body.from) return;
+            if (!pending || pending.id!==body.id || pending.friend.id!==body.from) {
+                const receipt=this.joinReceipts.get(body.id);
+                if(body.kind==='accepted' && receipt?.friendId===candidate.id && Date.now()<receipt.expires
+                    && receipt.room===body.room && this.context().room===body.room){
+                    await this.send(candidate,transport,'joined',body.id,body.room);
+                }
+                return;
+            }
             if (['declined','busy','cancel','failed'].includes(body.kind)) {
-                this.abort({declined:'对方拒绝了通话',busy:'对方忙线或房间已满',cancel:'对方取消了呼叫',failed:'对方未能进入房间'}[body.kind]);return;
+                this.abort({declined:'对方拒绝了通话',busy:'对方忙线或房间已满',cancel:'对方取消了呼叫',failed:'对方未能进入房间'}[body.kind],body.kind==='cancel'?(pending.phase==='incoming'?'missed':'cancelled'):body.kind);return;
             }
             if (body.kind==='accepted' && pending.phase==='outgoing') {
                 const context=this.context();
@@ -231,49 +314,51 @@
                     await this.send(candidate,transport,'busy',pending.id,body.room);
                     return;
                 }
-                pending.phase='connecting';pending.room=body.room;this.emit('state');
+                pending.phase='connecting';pending.room=body.room;pending.lastSent=null;this.setDeadline(pending,45000);this.emit('state');
                 try {
                     await this.join(body.room,pending.controller.signal);
                     if (this.pending!==pending) return;
-                    if(!await this.send(candidate,transport,'joined',pending.id,body.room))throw new Error('呼叫信令已断开');
+                    if(!await this.sendPending(pending,'joined'))throw new Error('呼叫信令已断开');
                     if (this.pending!==pending) return;
-                    this.clear(pending);this.emit('connected',{friend:candidate,room:body.room});
+                    this.joinReceipts.set(pending.id,{friendId:candidate.id,room:body.room,expires:Date.now()+45000});
+                    while(this.joinReceipts.size>8)this.joinReceipts.delete(this.joinReceipts.keys().next().value);
+                    this.clear(pending,'accepted');this.emit('connected',{friend:candidate,room:body.room});
                 } catch(error) { await this.failJoin(pending,transport,error); }
             } else if (body.kind==='joined' && pending.phase==='waiting' && body.room===pending.room) {
-                this.clear(pending);this.emit('connected',{friend:candidate,room:body.room});
+                this.clear(pending,'accepted');this.emit('connected',{friend:candidate,room:body.room});
             }
         }
         async accept() {
             const pending=this.pending;
-            if (!pending || pending.phase!=='incoming') return;
+            if (!pending || pending.phase!=='incoming' || pending.recovering) return;
             const context=this.context();
             if (context.members>=4) {await this.cancel('当前房间已满');return;}
             if (pending.unknown) {
                 if(this.contacts.size>=16)throw new Error('联系人已满，请先删除一个联系人');
-                this.contacts.set(pending.friend.id,pending.friend);this.saveContacts();this.joinInbox(pending.friend);
+                this.rememberContact(pending.friend);
             }
-            pending.room=context.room || pending.room;pending.phase='connecting';this.emit('state');
+            pending.room=context.room || pending.room;pending.phase='connecting';this.setDeadline(pending,45000);this.emit('state');
             try {
                 await this.join(pending.room,pending.controller.signal);
                 if (this.pending!==pending) return;
                 pending.phase='waiting';this.emit('state');
-                if(!await this.send(pending.friend,pending.transport,'accepted',pending.id,pending.room))throw new Error('呼叫信令已断开');
+                if(!await this.sendPending(pending,'accepted'))throw new Error('呼叫信令已断开');
             } catch(error) { await this.failJoin(pending,pending.transport,error); }
         }
         async failJoin(pending,transport,error) {
             if(this.pending!==pending)return;
-            this.abort(error?.message||'进入房间失败，请重试');
+            this.abort(error?.message||'进入房间失败，请重试','failed');
             await this.send(pending.friend,transport,'failed',pending.id,pending.room);
         }
-        async cancel(message) {
+        async cancel(message,outcome) {
             const pending=this.pending;
             if (!pending) return;
             const kind=pending.phase==='incoming'?'declined':'cancel';
-            this.abort(message);
+            this.abort(message,outcome||(kind==='declined'?'declined':'cancelled'));
             await this.send(pending.friend,pending.transport,kind,pending.id,pending.room);
         }
         stop() {
-            this.abort();const socket=this.socket;this.socket=null;this.connected=false;this.peers.clear();this.rooms.clear();
+            this.abort();const socket=this.socket;this.socket=null;this.connected=false;this.peers.clear();this.rooms.clear();this.joinReceipts.clear();
             socket?.removeAllListeners();socket?.disconnect();this.emit('state');
         }
     }

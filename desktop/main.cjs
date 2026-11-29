@@ -1,5 +1,5 @@
 'use strict';
-const {app,BrowserWindow,session,ipcMain,desktopCapturer,globalShortcut,clipboard,dialog,shell,screen,Notification,net,Menu,Tray} = require('electron');
+const {app,BrowserWindow,session,ipcMain,desktopCapturer,globalShortcut,clipboard,dialog,shell,screen,Notification,net,Menu,Tray,safeStorage} = require('electron');
 const path = require('node:path'), fs = require('node:fs');
 const {roomFromArgs}=require('./links.cjs');
 const { ShareLogs } = require('./share-logs.cjs');
@@ -55,6 +55,7 @@ app.whenReady().then(async()=>{
     const ses=session.defaultSession;
     if(!localPreview&&!diagnostics&&!autoDiagnostics&&!videoDiagnostics&&!fileDiagnostics&&!multiDiagnostics&&!uiDiagnostics&&!phoneDiagnostics)app.setAsDefaultProtocolClient('friends-screen',process.execPath,[app.getAppPath()]);
     require('./file-ipc.cjs')({ipcMain,guarded,dialog,shell,app,window:()=>mainWindow,testMode:fileDiagnostics||multiDiagnostics});
+    require('./profile-backup.cjs')({ipcMain,guarded,dialog,safeStorage,app,window:()=>mainWindow});
     const updates = new Updates({appRoot:path.resolve(__dirname,'..'),version:app.getVersion(),
         publicKey:fs.readFileSync(path.join(__dirname,'update-public-key.pem'),'utf8'),fetch:(url,options)=>net.fetch(url,options),
         notify:status=>{

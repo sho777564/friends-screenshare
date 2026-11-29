@@ -23,8 +23,8 @@ function renderUpdate(status) {
     $('updateBannerAction').textContent=status.state==='ready'?'安装并重启':'更新并重启';
     if(typeof status.source==='string')$('updateSource').value=status.source;
 }
-function safeToRestart() {
-    return !restartForUpdate&&!roomJoinInProgress&&!joined&&!call.socket&&!display&&!rawMic&&!microphoneRequest&&
+function safeToRestart(preparing=false) {
+    return (preparing||!restartForUpdate)&&!roomJoinInProgress&&!joined&&!call.socket&&!display&&!rawMic&&!microphoneRequest&&
         !phoneController?.pending&&!document.querySelector('dialog[open]')&&
         ![...transfers.items.values()].some(transfer=>!transfer.terminal)&&
         !remoteSession.control&&!remoteSession.hosts.size&&!remoteSession.requests.size&&!remoteSession.requested&&!remoteSession.authorizing;
@@ -35,6 +35,12 @@ async function installPreparedUpdate(automatic=false) {
     restartForUpdate=true;
     $('updateInstall').disabled=true;
     try {
+        if(native.profile)await native.profile.beforeUpdate(FriendsProfile.capture(localStorage,true));
+        if(automatic&&!safeToRestart(true)){
+            restartForUpdate=false;
+            renderUpdate(updateState);
+            return;
+        }
         if(!automatic){
             await phoneController?.cancel();
             if(joined||call.socket)await leaveRoom();

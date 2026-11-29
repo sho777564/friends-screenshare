@@ -11,7 +11,7 @@
 
     const areas = new Set(['application', 'renderer', 'native', 'ui', 'room', 'phone', 'signal', 'peer',
         'audio-output', 'microphone', 'screen', 'file', 'remote', 'update']);
-    const events = new Set(['start', 'ready', 'error', 'fallback', 'joined', 'left', 'state', 'quality', 'cancel', 'stop']);
+    const events = new Set(['start', 'ready', 'error', 'fallback', 'joined', 'left', 'state', 'quality', 'cancel', 'stop', 'outcome']);
     const modes = new Set(['manual', 'invite', 'contact-call', 'saved-device', 'default-device']);
     const states = new Set(['idle', 'incoming', 'outgoing', 'connecting', 'joining', 'waiting', 'connected', 'completed',
         'new', 'disconnected', 'failed', 'closed', 'recovering', 'route-probe', 'crashed', 'killed', 'oom', 'launch-failed',
@@ -28,6 +28,7 @@
         'room-locked', 'room-full', 'room-rejected', 'lobby', 'already-joining', 'call-timeout', 'cancelled',
         'remote-room-failed', 'contact-busy', 'contact-offline',
         'network', 'timeout', 'disk-full', 'checksum', 'port-in-use', 'unsupported', 'application-error']);
+    const callOutcomes = new Set(['accepted','missed','unanswered','declined','busy','cancelled','failed']);
     const voicePaths = new Set(['P2P 直连', 'TURN 中继']);
     const voiceMetrics = {
         rttMs: 60000, jitterMs: 60000, jitterBufferMs: 60000,
@@ -76,6 +77,10 @@
         if (modes.has(record.mode)) entry.mode = record.mode;
         if (states.has(record.state)) entry.state = record.state;
         if (record.area === 'signal' && signalCauses.has(record.signalCause)) entry.signalCause = record.signalCause;
+        if (record.area === 'phone' && ['outcome','ready'].includes(record.event)) {
+            if (record.event === 'outcome' && callOutcomes.has(record.outcome)) entry.outcome = record.outcome;
+            if (Number.isFinite(record.elapsedMs) && record.elapsedMs >= 0 && record.elapsedMs <= 120000) entry.elapsedMs = Math.round(record.elapsedMs);
+        }
         if (reasons.has(record.reason)) entry.reason = record.reason;
         if (errorNames.has(record.errorName)) entry.errorName = record.errorName;
         if (codes.has(record.code)) entry.code = record.code;
