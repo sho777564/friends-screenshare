@@ -202,6 +202,20 @@
             <button id="sendMessage" title="发送消息" aria-label="发送消息" disabled data-icon="send"></button>
           </form>
         </section>
+        <section class="chat-section" id="directSection" aria-labelledby="directTitle" hidden>
+          <div class="chat-heading direct-heading">
+            <div>
+              <strong id="directTitle"></strong>
+              <span id="directStatus" class="muted"></span>
+            </div>
+            <button type="button" id="closeDirect" class="icon-button" aria-label="关闭私信" title="关闭私信" data-icon="close"></button>
+          </div>
+          <div id="directMessages" class="messages" aria-label="私信记录" role="log"></div>
+          <form id="directForm">
+            <input id="directInput" aria-label="私信内容" placeholder="发条私信…" maxlength="1000" autocomplete="off">
+            <button id="sendDirect" type="submit" aria-label="发送私信" title="发送私信" disabled data-icon="send"></button>
+          </form>
+        </section>
       </aside>
     </div>
     <section id="installedRelease" class="installed-release" aria-labelledby="installedReleaseTitle" aria-live="polite" hidden>
@@ -469,6 +483,7 @@
       </form>
     </dialog>
     <div id="friendAvatarMenu" class="friend-avatar-menu" role="menu" aria-label="联系人操作" tabindex="-1" popover="manual">
+      <button id="friendDirectAction" type="button" role="menuitem" hidden><span data-icon="chat"></span>私信</button>
       <button id="friendAvatarAction" type="button" role="menuitem"><span id="friendActionIcon"></span><span id="friendActionLabel"></span></button>
     </div>
     <dialog id="friendRemarkDialog" class="room-dialog" aria-labelledby="friendRemarkHeading">
@@ -535,6 +550,8 @@
     <script src="remote.js"></script>
     <script src="remote-ui.js"></script>
     <script src="phone.js"></script>
+    <script src="direct-messages.js"></script>
+    <script src="direct-ui.js"></script>
     <script src="phone-ui.js"></script>
     <script src="friend-menu.js"></script>
     <script src="profile.js"></script>

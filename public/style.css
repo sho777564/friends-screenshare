@@ -1189,7 +1189,7 @@ input[type=range]:focus-visible {
   overflow-wrap:anywhere;
   margin:6px 0 0
 }
-#chatForm {
+#chatForm,#directForm {
   display:flex;
   align-items:center;
   gap:7px;
@@ -1200,10 +1200,10 @@ input[type=range]:focus-visible {
   margin:0 12px 12px;
   border-color:var(--line-strong)
 }
-#chatForm:focus-within {
+#chatForm:focus-within,#directForm:focus-within {
   border-color:var(--accent);
 }
-#chatInput {
+#chatInput,#directInput {
   width:100%;
   min-width:0;
   padding:3px 2px;
@@ -1214,16 +1214,35 @@ input[type=range]:focus-visible {
   font-size:13px;
   outline:0
 }
-#chatForm button {
+#chatForm button,#directForm button {
   background:none;
   border:0;
   padding:4px;
   color:var(--quiet)
 }
-#chatForm svg {
+#chatForm svg,#directForm svg {
   width:16px;
   height:16px
 }
+.direct-heading { align-items:center; }
+.direct-heading > div { min-width:0; display:grid; gap:3px; }
+.direct-heading strong { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+#directStatus { font-size:11px; }
+#directMessages .direct-empty { margin-top:18px; }
+.direct-delivery { display:flex; align-items:center; gap:7px; font-size:11px; color:var(--quiet); }
+.direct-delivery button { padding:2px 6px; font-size:11px; }
+.contact-name { display:flex; align-items:center; gap:5px; }
+.direct-unread {
+  display:inline-flex; flex:none;
+  margin:2px 0;
+  padding:1px 5px;
+  border-radius:4px;
+  background:var(--accent-solid);
+  color:var(--accent-text);
+  font-size:10px;
+  line-height:1.35;
+}
+.direct-unread[hidden],#friendDirectAction[hidden],#directSection[hidden],#chatSection[hidden] { display:none; }
 .stats-panel {
   background:var(--surface-muted);
   border:1px solid var(--line-strong);
@@ -2327,7 +2346,7 @@ progress::-webkit-progress-value {
 /* Window furniture uses native-sized glyphs inside the full caption hit area. */
 .window-controls svg { width:12px; height:12px; stroke-width:2; }
 .header-actions button[aria-expanded=true] { color:var(--accent); background:var(--selected); }
-#chatForm button:enabled { color:var(--accent-text); background:var(--accent-solid); }
+#chatForm button:enabled,#directForm button:enabled { color:var(--accent-text); background:var(--accent-solid); }
 input[type=range]::-webkit-slider-runnable-track {
   height:4px;
   border-radius:2px;

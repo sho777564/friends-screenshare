@@ -88,6 +88,21 @@
         check('An unanswered call times out and clears the recipient',!b.pending);
         check('A missed call and unanswered outgoing call are each logged once',b.history[0]?.outcome==='missed'&&a.history[0]?.outcome==='unanswered'
             && b.history[0].id===a.history[0].id);
+        const privateSessions=[a,b,c].map(phone=>new FriendsDirect.Messages(phone,phone.storage));
+        const [mailA,mailB,mailC]=privateSessions;
+        const body='只给好友乙看：你好，测试私信。';
+        let encrypted;
+        const emitDirect=a.socket.emit.bind(a.socket);
+        a.socket.emit=(event,data)=>{
+            if(event==='cmd'&&data.data?.packet?.body.kind==='dm')encrypted=structuredClone(data.data.packet.body);
+            return emitDirect(event,data);
+        };
+        await mailA.send(b.self.id,body);
+        a.socket.emit=emitDirect;
+        check('Private text is received and acknowledged outside a shared call on public signaling',
+            states.every(state=>!state.room)&&mailB.rows(a.self.id)[0]?.text===body&&mailA.rows(b.self.id)[0]?.status==='sent');
+        check('The wire contains encrypted text and unrelated contacts do not receive it',
+            encrypted?.content?.cipher?.length>0&&!JSON.stringify(encrypted).includes(body)&&mailC.history.size===0);
         b.stop();await until(()=>!a.online(b.self.id),'offline contact');
         let refused=false;try{await a.dial(b.self.id);}catch{refused=true;}
         check('Offline contacts cannot start a hanging call',refused&&!a.pending);

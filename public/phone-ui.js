@@ -76,6 +76,7 @@ function renderPhone() {
     if(!phone.contacts.size){const hint=document.createElement('p');hint.className='phone-hint';hint.textContent='添加朋友的好友码，以后点名字旁的呼叫即可。';$('phoneContacts').append(hint);}
     for(const contact of phone.contacts.values()) {
         const row=document.createElement('div');row.className='phone-contact';row.classList.toggle('online',phone.online(contact.id));
+        row.dataset.friendId=contact.id;
         const avatar=makeAvatar(contact.name);
         avatar.dataset.friendId=contact.id;
         avatar.tabIndex=0;
@@ -84,8 +85,11 @@ function renderPhone() {
         avatar.onclick=()=>openFriendMenu(avatar,avatar.getBoundingClientRect().left,avatar.getBoundingClientRect().bottom+4);
         avatar.setAttribute('aria-label','管理联系人 '+contact.name);
         avatar.title='右键管理联系人';
-        const label=document.createElement('div');const title=document.createElement('strong');title.textContent=contact.name;
-        const status=document.createElement('small');status.textContent=!phone.connected?'连接状态未知':phone.online(contact.id)?'在线':'离线';label.append(title,status);
+        const label=document.createElement('div');const nameLine=document.createElement('div');nameLine.className='contact-name';
+        const title=document.createElement('strong');title.textContent=contact.name;
+        const badge=document.createElement('span');badge.className='direct-unread';badge.hidden=true;
+        badge.setAttribute('aria-label','未读私信');
+        const status=document.createElement('small');status.textContent=!phone.connected?'连接状态未知':phone.online(contact.id)?'在线':'离线';nameLine.append(title,badge);label.append(nameLine,status);
         const dial=document.createElement('button');dial.textContent='呼叫';dial.title='呼叫 '+contact.name;
         dial.disabled=!phone.online(contact.id)||!!phone.pending;
         dial.onclick=()=>run(()=>phone.dial(contact.id),'phone');
@@ -94,6 +98,7 @@ function renderPhone() {
         remove.disabled=!!phone.pending;remove.onclick=()=>run(()=>phone.remove(contact.id));
         row.append(avatar,label,dial,remove);$('phoneContacts').append(row);
     }
+    updateDirectBadges();
     if (typeof refreshRoomContactNames === 'function') refreshRoomContactNames();
     const pending=phone.pending;
     const phase=pending?.recovering?'recovering':pending?.phase||'idle';
@@ -205,6 +210,7 @@ async function startPhone() {
         phoneController=await FriendsPhone.Phone.create({storage:localStorage,identity:call.uuid,socketFactory:window.io,
             getName:()=>$('name').value||'同学',context:()=>({room:joined?call.room:null,members:joined?call.peers.size+1:1}),join:joinPhoneRoom});
         phoneController.addEventListener('state',renderPhone);
+        setupDirect(phoneController);
         phoneController.addEventListener('notice',event=>reportError('phone',event.detail.message));
         phoneController.addEventListener('connected',phoneConnected);
         phoneController.addEventListener('outcome',({detail})=>diagnostic('phone','outcome',null,detail));

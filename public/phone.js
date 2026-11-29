@@ -8,6 +8,7 @@
     const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
     const ROOM = /^[A-Za-z0-9_-]{3,100}$/;
     const kinds = ['invite','accepted','joined','declined','busy','cancel','failed'];
+    const directKinds = ['dm-key-request','dm-key','dm','dm-ack'];
     const outcomes = ['accepted','missed','unanswered','declined','busy','cancelled','failed'];
     const reconnectGrace = 10000;
     const name = value => String(value || '同学').replace(/[<>&"'\x00-\x1f]/g, '').trim().slice(0,32) || '同学';
@@ -176,7 +177,7 @@
             const socket=this.socket;
             const send=async()=>{
                 if (!socket?.connected || socket!==this.socket) return false;
-                const body={v:1,kind,id,from:this.self.id,to:friend.id,room,expires:Date.now()+60000,replyTo:socket.id,code:this.code(),...extra};
+                const body={v:1,kind,id,from:this.self.id,to:friend.id,room,expires:Date.now()+60000,replyTo:socket.id,...(directKinds.includes(kind)?{}:{code:this.code()}),...extra};
                 const signature=encode(new Uint8Array(await crypto.subtle.sign({name:'ECDSA',hash:'SHA-256'},this.privateKey,canonical(body))));
                 if (!socket.connected || socket!==this.socket) return false;
                 socket.emit('cmd',{action:'friends-phone-v1',send_to_all:false,data:{room_id:transport.room,to_peer_id:transport.peer,packet:{body,signature}}});
@@ -262,13 +263,22 @@
                 throw error;
             }
         }
+        sendDirect(id,kind,messageId,content) {
+            const friend=this.contacts.get(id);
+            const peer=this.owner(id);
+            if(!friend||!peer||!this.connected||!directKinds.includes(kind))return Promise.resolve(false);
+            const room=inboxRoom(friend);
+            return this.send(friend,{room,peer},kind,messageId,room,{content});
+        }
         async receive(config) {
             if (config?.action!=='friends-phone-v1' || !this.rooms.has(config.data?.room_id)) return;
             const packet=config.data.packet,body=packet?.body;
-            if (!body || JSON.stringify(packet).length>8000 || body.v!==1 || !kinds.includes(body.kind) || !UUID.test(body.id||'') ||
+            if (!body || JSON.stringify(packet).length>8000 || body.v!==1 || !(kinds.includes(body.kind)||directKinds.includes(body.kind)) || !UUID.test(body.id||'') ||
                 body.to!==this.self.id || !ROOM.test(body.room||'') || !Number.isFinite(body.expires) || body.expires<Date.now()-5000 || body.expires>Date.now()+120000 ||
                 this.peers.get(body.replyTo)?.id!==body.from || typeof packet.signature!=='string' || packet.signature.length>100) return;
             let candidate=this.contacts.get(body.from);
+            const direct=directKinds.includes(body.kind);
+            if(direct && (!candidate || config.data.room_id!==inboxRoom(this.self) || body.room!==config.data.room_id))return;
             if (body.kind==='invite' || !candidate) {
                 const supplied=readContact(body.code);
                 if (supplied.id!==body.from) return;
@@ -276,6 +286,10 @@
                 candidate=candidate||supplied;
             }
             if (!candidate || !await crypto.subtle.verify({name:'ECDSA',hash:'SHA-256'},await this.publicKey(candidate),decode(packet.signature),canonical(body))) return;
+            if(direct){
+                if(this.contacts.get(candidate.id)===candidate)this.emit('direct',{id:candidate.id,body});
+                return;
+            }
             const transport={room:config.data.room_id,peer:body.replyTo};
             if (body.kind==='cancel') this.seen.set(body.id,Date.now());
             if (body.kind==='invite') {

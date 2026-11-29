@@ -2,11 +2,13 @@
 
 const friendMenu = $('friendAvatarMenu');
 const friendAction = $('friendAvatarAction');
+const friendDirectAction = $('friendDirectAction');
 const friendRequestDialog = $('friendRequestDialog');
 const friendRemarkDialog = $('friendRemarkDialog');
 const outgoingFriendRequests = new Map();
 const requestLifetime = 60000;
 const avatarSelector = '.avatar[data-friend-peer], .avatar[data-friend-id]';
+const friendMenuSelector = avatarSelector + ', .phone-contact[data-friend-id]';
 let menuTarget = null;
 let incomingFriendRequest = null;
 let remarkTarget = null;
@@ -32,7 +34,10 @@ function refreshRoomContactNames() {
 function closeFriendMenu(restoreFocus = false) {
     if (!friendMenu.matches(':popover-open')) return;
     friendMenu.hidePopover();
-    if (restoreFocus && menuTarget?.avatar.isConnected) menuTarget.avatar.focus();
+    if (restoreFocus && menuTarget?.avatar.isConnected) {
+        const target=menuTarget.avatar;
+        (target.matches('.phone-contact')?target.querySelector('.avatar'):target)?.focus();
+    }
     menuTarget = null;
 }
 
@@ -48,15 +53,16 @@ function openFriendMenu(avatar, x, y) {
     $('friendActionIcon').innerHTML = icon(friend ? 'edit' : 'userPlus');
     $('friendActionLabel').textContent = friend ? '编辑备注' : outgoingFriendRequests.has(peerId) ? '已发送好友请求' : '添加好友';
     friendAction.disabled = !friend && outgoingFriendRequests.has(peerId);
+    friendDirectAction.hidden = !friend || !directController;
     if (!friendMenu.matches(':popover-open')) friendMenu.showPopover();
     const bounds = friendMenu.getBoundingClientRect();
     friendMenu.style.left = Math.max(8, Math.min(x, window.innerWidth - bounds.width - 8)) + 'px';
     friendMenu.style.top = Math.max(8, Math.min(y, window.innerHeight - bounds.height - 8)) + 'px';
-    (friendAction.disabled ? friendMenu : friendAction).focus();
+    (!friendDirectAction.hidden ? friendDirectAction : friendAction.disabled ? friendMenu : friendAction).focus();
 }
 
 document.addEventListener('contextmenu', event => {
-    const avatar = event.target.closest(avatarSelector);
+    const avatar = event.target.closest(friendMenuSelector);
     if (!avatar) return;
     event.preventDefault();
     openFriendMenu(avatar, event.clientX, event.clientY);
@@ -68,9 +74,19 @@ document.addEventListener('keydown', event => {
         closeFriendMenu(true);
         return;
     }
-    const avatar = event.target.closest(avatarSelector);
+    if (friendMenu.contains(event.target) && ['ArrowDown','ArrowUp','Home','End'].includes(event.key)) {
+        const items=[...friendMenu.querySelectorAll('button:not([hidden]):enabled')];
+        if(!items.length)return;
+        event.preventDefault();
+        const index=items.indexOf(document.activeElement);
+        items[event.key==='Home'?0:event.key==='End'?items.length-1:
+            (index+(event.key==='ArrowDown'?1:-1)+items.length)%items.length].focus();
+        return;
+    }
+    const avatar = event.target.closest(friendMenuSelector);
     if (!avatar) return;
-    if (event.key !== 'ContextMenu' && !(event.key === 'F10' && event.shiftKey) && !(avatar.dataset.friendId && ['Enter', ' '].includes(event.key))) return;
+    const activateAvatar=event.target.matches('.avatar[data-friend-id]')&&['Enter',' '].includes(event.key);
+    if (event.key !== 'ContextMenu' && !(event.key === 'F10' && event.shiftKey) && !activateAvatar) return;
     event.preventDefault();
     const rect = avatar.getBoundingClientRect();
     openFriendMenu(avatar, rect.left, rect.bottom + 4);
@@ -103,6 +119,12 @@ function sendFriendRequest(peerId) {
     toast('好友请求已发送。');
 }
 
+friendDirectAction.onclick = () => {
+    const id=menuTarget?.identity;
+    closeFriendMenu();
+    if(id)openDirectConversation(id);
+};
+
 friendAction.onclick = () => {
     const target = menuTarget;
     closeFriendMenu();
@@ -126,7 +148,7 @@ $('friendRemarkForm').onsubmit = event => {
     }, 'phone');
 };
 friendRemarkDialog.addEventListener('close', () => {
-    if (remarkTarget?.avatar.isConnected) remarkTarget.avatar.focus();
+    if (remarkTarget?.avatar.isConnected) (remarkTarget.avatar.querySelector('.avatar')||remarkTarget.avatar).focus();
     remarkTarget = null;
 });
 

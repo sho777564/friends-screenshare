@@ -344,6 +344,27 @@ async function run() {
     await check('Declining does not save the contact or share a code', "!phoneController.contacts.has(incomingContactFixture.self.id) && contactWire.action==='answer' && !contactWire.code");
     await evaluate("(async()=>{await receiveFriendRequest({id:'preview-qing',data:{type:'friend-request',action:'offer',id:crypto.randomUUID(),code:incomingContactFixture.code()}});$('friendRequestAccept').click();for(let i=0;friendRequestDialog.open&&i<50;i++)await new Promise(resolve=>setTimeout(resolve,20));})()");
     await check('Accepting saves the contact and returns the public friend code', "phoneController.contacts.has(incomingContactFixture.self.id) && FriendsPhone.readContact(contactWire.code).id===phoneController.self.id");
+    await evaluate(`{
+        const id=contactFixture.self.id;
+        directController.save(id,[{id:crypto.randomUUID(),text:'今晚一起看吗？',at:Date.now(),own:false,status:'received',unread:true}],true);
+        window.contactRow=$('phoneContacts').querySelector('[data-friend-id="'+id+'"]');
+        const label=contactRow.querySelector('strong');
+        const rect=label.getBoundingClientRect();
+        $('toast').hidden=true;
+        label.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,clientX:rect.left+9,clientY:rect.top+9}));
+    }`);
+    await check('Right-clicking the contact name shows both private message and remark actions',
+        "friendMenu.matches(':popover-open') && !$('friendDirectAction').hidden && $('friendActionLabel').textContent==='编辑备注' && !contactRow.querySelector('.direct-unread').hidden");
+    await check('Keyboard navigation reaches the remark action from Private Message',
+        "(() => { $('friendDirectAction').dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowDown',bubbles:true,cancelable:true})); return document.activeElement===friendAction; })()");
+    await shot('35-contact-actions');
+    await evaluate("$('friendDirectAction').click();directController.markRead(contactFixture.self.id)");
+    await check('The private conversation opens in the sidebar without leaving the call or changing room messages',
+        "!$('directSection').hidden && $('chatSection').hidden && $('directTitle').textContent==='北京同学' && $('directMessages').textContent.includes('今晚一起看吗？') && joined && $('messages').querySelectorAll('.message').length>=2 && contactRow.querySelector('.direct-unread').hidden");
+    await shot('36-private-chat');
+    await evaluate("$('chatChannel').click()");
+    await check('The room chat action returns from private messages to the original room chat',
+        "$('directSection').hidden && !$('chatSection').hidden && $('messages').querySelectorAll('.message').length>=2");
     await check('No horizontal page overflow after native window transitions',"document.documentElement.scrollWidth===innerWidth");
     fs.writeFileSync(path.join(directory,'verification.json'),JSON.stringify({passed:true,checks},null,2));
     await evaluate("previewAudio.close()");

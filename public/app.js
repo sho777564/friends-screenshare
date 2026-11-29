@@ -755,8 +755,9 @@ function setSidebar(open){
     shell.classList.toggle('no-right',!open);shell.classList.toggle('sidebar-open',open);
     for(const id of ['chatToggle','membersToggle'])$(id).setAttribute('aria-expanded',String(open));
 }
-$('chatToggle').onclick=()=>{const open=!sidebarVisible();setSidebar(open);if(open)$('chatInput').focus();};
-$('chatChannel').onclick=()=>{setSidebar(true);$('chatInput').focus();};
+function openRoomChat(){closeDirectConversation();setSidebar(true);$('chatInput').focus();}
+$('chatToggle').onclick=()=>{if(sidebarVisible()&&$('directSection').hidden)setSidebar(false);else openRoomChat();};
+$('chatChannel').onclick=openRoomChat;
 $('membersToggle').onclick=()=>{const open=!sidebarVisible();setSidebar(open);if(open)document.querySelector('.members-section').scrollTop=0;};
 $('voiceChannel').onclick=()=>{if(!joined)run(quickJoin);else document.querySelector('.main-call').classList.remove('focus-screen');};
 function syncSidebarState(){for(const id of ['chatToggle','membersToggle'])$(id).setAttribute('aria-expanded',String(sidebarVisible()));}
