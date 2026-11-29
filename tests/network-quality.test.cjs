@@ -76,13 +76,61 @@ test('stable low-traffic screens do not cause repeated cuts from quality-limitat
     }
 });
 
-test('detail mode yields to a viable frame rate under pressure and preserves configured limits', () => {
+test('detail mode preserves more pixels at lower fps under pressure and respects configured limits', () => {
     assert.equal(videoProfile({ ...defaults, mode:'detail' }, 7_000_000).degradation, 'maintain-resolution');
     assert.deepEqual(videoProfile({ ...defaults, mode:'detail' }, 450_000),
-        { width:640, height:360, fps:30, scale:3, degradation:'maintain-framerate' });
+        { width:960, height:540, fps:20, scale:2, degradation:'maintain-resolution' });
     assert.equal(videoProfile({ ...defaults, adaptive:false }, 100_000).width, 1920);
     const portrait = videoProfile(defaults, 900_000, { width:1080, height:1920, frameRate:25 });
     assert.deepEqual(portrait, { width:540, height:960, fps:25, scale:2, degradation:'maintain-framerate' });
+});
+
+test('motion recovery waits for receiver fps before raising resolution and then frame rate', () => {
+    const call = new Conference({socketFactory:()=>{}});
+    call.tracks.screen = {getSettings:()=>({width:1920,height:1080,frameRate:60})};
+    const p = {screenFeedback:true,videoBudget:new VideoBudget()};
+    const sent = {width:1920,height:1080,fps:60,captureFps:60};
+    p.videoBudget.goodSince=10000;
+    p.videoBudget.bps=400000;
+    const tick=(fps,height,now)=>{
+        p.delivered={fps,height,at:now};
+        call.updateVideoRecovery(p,sent,0,now);
+        return call.encodingQuality(p);
+    };
+    tick(6,360,10000);
+    p.videoBudget.bps=9000000;
+    let profile=tick(6,360,12000);
+    assert.deepEqual([profile.height,profile.fps],[360,30]);
+    for(let i=0;i<3;i++) profile=tick(29,360,14000+i*2000);
+    assert.deepEqual([profile.height,profile.fps],[720,30]);
+    for(let i=0;i<3;i++) profile=tick(29,720,22000+i*2000);
+    assert.deepEqual([profile.height,profile.fps],[1080,30]);
+    for(let i=0;i<3;i++) profile=tick(29,1080,30000+i*2000);
+    assert.deepEqual([profile.height,profile.fps],[1080,60]);
+});
+
+test('pausing a share ends the assessment and still rolls back an expired route offer', async () => {
+    const call = new Conference({ socketFactory: () => {} });
+    const pc = {
+        connectionState: 'connected', signalingState: 'have-local-offer', localDescription: { sdp: 'route-offer' },
+        async setLocalDescription({ type }) {
+            assert.equal(type, 'rollback');
+            this.signalingState = 'stable';
+        },
+    };
+    const peer = {
+        id: 'peer', pc, queue: Promise.resolve(),
+        routeReview: { before: { fps: 6, loss: 10, freezeMs: 500 }, started: 1000, rows: [] },
+        routeOffer: { sdp: 'route-offer', expires: 16000 },
+        nextRouteCheck: 180000,
+    };
+    call.peers.set(peer.id, peer);
+    call.socket = { connected: true };
+    await call.checkScreenRoute(peer, { media: [] }, 16000, false);
+    assert.equal(peer.routeResult.status, 'insufficient');
+    assert.equal(peer.routeReview, null);
+    assert.equal(peer.routeOffer, null);
+    assert.equal(pc.signalingState, 'stable');
 });
 
 test('recovery restarts only the failed peer and stops retrying after removal', async t => {

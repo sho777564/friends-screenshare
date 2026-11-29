@@ -131,6 +131,19 @@ class ShareLogs {
                 record.state = oneOf(entry.state, [...CONNECTION_STATES, 'joined', 'left']);
                 if (!record.peer || !record.state) return;
                 break;
+            case 'watch':
+                record.reason = oneOf(entry.reason, ['watching','manual','minimized','other-view','paused']);
+                record.peer = bounded(entry.peer, 1, 1_000_000);
+                if (!record.reason || !record.peer) return;
+                break;
+            case 'route-result':
+                record.status = oneOf(entry.status, ['improved','poor','insufficient']);
+                record.peer = bounded(entry.peer, 1, 1_000_000);
+                if (!record.status || !record.peer) return;
+                for (const key of ['before','after']) {
+                    if (entry[key]) record[key] = numbers(entry[key], ['fps','loss','freezeMs']);
+                }
+                break;
             case 'signal':
                 record.state = oneOf(entry.state, SIGNAL_STATES);
                 if (!record.state) return;

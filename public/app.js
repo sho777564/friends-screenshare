@@ -244,6 +244,20 @@ async function joinRoom(mode='manual'){
     } finally { roomJoinInProgress=false; }
 }
 $('roomForm').onsubmit=event=>{event.preventDefault();run(joinRoom,'room');};
+const signalHistory = new WeakMap();
+function signalTrend(peer, sample, now = Date.now()) {
+    let history = signalHistory.get(peer) || [];
+    history = history.filter(s => now - s.at < 6000);
+    if (!history.length || history.at(-1).sample !== sample) history.push({ at:now, sample });
+    signalHistory.set(peer, history);
+    const median = values => {
+        const sorted = values.filter(Number.isFinite).sort((a,b) => a-b);
+        if (!sorted.length) return null;
+        const mid = Math.floor(sorted.length / 2);
+        return sorted.length % 2 ? sorted[mid] : (sorted[mid-1]+sorted[mid])/2;
+    };
+    return { rtt:median(history.map(s => s.sample.rttMs)), loss:median(history.map(s => measuredLoss(s.sample))) };
+}
 function measuredLoss(peer) {
     const losses = peer.media.map(m => m.lossMeasured ? m.loss : m.remoteLossFresh ? m.remoteLoss : null)
         .filter(Number.isFinite);
@@ -256,8 +270,10 @@ function renderNetworkStatus() {
     const byId = new Map(recentStats.map(sample => [sample.id, sample]));
     const connected = active.filter(p => (p.pc.connectionState || byId.get(p.id)?.state) === 'connected');
     const samples = connected.map(p => byId.get(p.id)).filter(Boolean);
-    const rtts = samples.map(p => p.rttMs).filter(Number.isFinite);
-    const losses = samples.map(measuredLoss).filter(Number.isFinite);
+    for (const peer of active) if (!connected.includes(peer)) signalHistory.delete(peer);
+    const trends = connected.filter(p => byId.has(p.id)).map(p => signalTrend(p, byId.get(p.id)));
+    const rtts = trends.map(p => p.rtt).filter(Number.isFinite);
+    const losses = trends.map(p => p.loss).filter(Number.isFinite);
     const rtt = rtts.length ? Math.max(...rtts) : null;
     const loss = losses.length ? Math.max(...losses) : null;
     const poor = rtt >= 180 || loss >= 5;
@@ -570,11 +586,13 @@ function peerCard({id,name}){
 }
 let viewerMinimized = false;
 
-function canWatchVideo(item) {
-    if (viewerMinimized || item.watchPaused) return false;
-    if (miniPeer !== null) return item === cards.get(miniPeer);
-    return !fullscreenArea || item.area === fullscreenArea;
+function watchReason(item) {
+    if (item.watchPaused) return 'manual';
+    if (viewerMinimized) return 'minimized';
+    if (miniPeer !== null) return item === cards.get(miniPeer) ? 'watching' : 'other-view';
+    return fullscreenArea && item.area !== fullscreenArea ? 'other-view' : 'watching';
 }
+function canWatchVideo(item) { return watchReason(item) === 'watching'; }
 
 function updateRemoteViews() {
     for (const [id, item] of cards) renderWatch(id, item);
@@ -589,9 +607,18 @@ function updateViewerWindow({ minimized }) {
 native?.onViewerWindow?.(updateViewerWindow);
 
 function syncVideoRequest(id, item) {
-    const enabled = canWatchVideo(item);
+    const reason = watchReason(item);
+    const enabled = reason === 'watching';
+    const share = shareLog.active.get(id);
+    if (share && (item.logShare !== share.id || item.logReason !== reason)) {
+        shareLog.peerEvent(id, 'watch', { reason });
+        item.logShare = share.id;
+        item.logReason = reason;
+    }
+    const peer = call.peers.get(id);
+    if (peer && !enabled) { call.finishRouteReview(peer); peer.routeSamples = []; }
     if (item.requestedVideo === enabled) return;
-    if (call.requestPeerVideo(id, enabled)) item.requestedVideo = enabled;
+    if (call.requestPeerVideo(id, enabled, reason)) item.requestedVideo = enabled;
 }
 
 function renderWatch(id, item) {
@@ -679,6 +706,14 @@ call.addEventListener('dataready', ({ detail: { id } }) => {
 });
 call.addEventListener('data', ({ detail: { id, data } }) => {
     if (data.type !== 'state' || !call.peers.has(id)) return;
+    const previous = peerState.get(id);
+    const peer = call.peers.get(id);
+    const shareId = typeof data.shareId === 'string' ? data.shareId : null;
+    if (peer && (!data.screen || previous?.screen && previous.shareId !== shareId)) {
+        call.finishRouteReview(peer);
+        peer.routeResult = null;
+        peer.routeSamples = [];
+    }
     shareLog.remoteState(id, data);
     syncShareLogControls();
 });
@@ -693,6 +728,12 @@ call.addEventListener('peerleft', ({ detail }) => {
     shareLog.end(detail.id, 'peer-left');
     syncShareLogControls();
 });
+call.addEventListener('route-result', ({detail}) => shareLog.peerEvent(detail.id, 'route-result', {
+    status:detail.status, before:detail.before, after:detail.after
+}));
+call.addEventListener('viewer-request', ({detail}) => shareLog.peerEvent(null, 'watch', {
+    reason:['watching','manual','minimized','other-view'].includes(detail.reason) ? detail.reason : 'paused'
+}, detail.id));
 call.addEventListener('signal', ({ detail }) => { void shareLog.event('signal', { state: detail.state }); });
 call.addEventListener('data', event => {
     const { id, name, data } = event.detail;
@@ -788,7 +829,14 @@ setInterval(async()=>{
         $('stats').replaceChildren();
         for (const sample of peers) {
             const peer = call.peers.get(sample.id);
-            if (peer) void call.checkScreenRoute(peer, sample).catch(error => diagnostic('peer', 'error', error, { attempt: roomAttempt }));
+            const card = cards.get(sample.id);
+            if (!peer) continue;
+            const watching = !!(card && peerState.get(sample.id)?.screen && canWatchVideo(card));
+            const video = watching && sample.media.find(m => m.kind === 'screen' && m.direction === 'receive');
+            if (peer.screenFeedback && video?.bitrate > 0 && Number.isFinite(video.fps)) {
+                call.sendPeerData(peer.id, {type:'screen-feedback', fps:video.fps, height:Math.min(video.width, video.height)});
+            }
+            void call.checkScreenRoute(peer, sample, Date.now(), watching).catch(error => diagnostic('peer', 'error', error, { attempt: roomAttempt }));
         }
         recordVoiceQuality(peers);
         await call.adaptVideo(peers);
@@ -805,6 +853,36 @@ setInterval(async()=>{
             title.textContent=peer.name+' · '+peer.path+' / '+peer.protocol.toUpperCase()+' · RTT '+fmt(peer.rttMs)+' ms'
                 +' · 丢包 '+(loss === null ? '—' : fmt(loss, 1)+'%');
             box.append(title);
+            const line = text => { const el=document.createElement('div'); el.className='stat-line'; el.textContent=text; box.append(el); };
+            const participant = displayPeerName(peer.id, peer.name);
+            const live = call.peers.get(peer.id);
+            const item = cards.get(peer.id);
+            for (const m of peer.media) {
+                if (!['voice','screen','sound'].includes(m.kind)) continue;
+                const sharing = m.direction === 'receive' ? peerState.get(peer.id)?.screen : !!display;
+                if (!(m.bitrate > 0) && !(m.kind === 'screen' && sharing)) continue;
+                const incoming = m.direction === 'receive';
+                const mediaName = {voice:'语音',sound:'共享声音',screen:'画面'}[m.kind];
+                const direction = incoming ? '你收到'+participant+'的'+mediaName : participant+'接收你的'+mediaName;
+                const loss = incoming && m.lossMeasured ? m.loss : m.remoteLossFresh ? m.remoteLoss : null;
+                let status = Number.isFinite(loss) ? (loss >= 5 ? '丢包严重' : loss >= 2 ? '波动' : '良好') : '等待质量反馈';
+                if (incoming && m.kind === 'screen' && m.freezeMs >= 400) status = '卡顿';
+                if (m.kind === 'screen') {
+                    if (incoming && item && !canWatchVideo(item)) status = '已暂停观看';
+                    else if (!incoming && live?.remoteVideoEnabled === false) status = '对方暂停观看';
+                    else if (m.bitrate === 0) status = '暂无视频数据';
+                }
+                const delivered = live?.delivered;
+                const fps = incoming ? m.fps : Date.now() - delivered?.at < 5500 ? delivered.fps : null;
+                const frameText = m.kind === 'screen' && Number.isFinite(fps) ? ' · 实收 '+fmt(fps,1)+' fps' : '';
+                line(direction+' · '+status+frameText+(Number.isFinite(loss) ? ' · 丢包 '+fmt(loss,1)+'%' : ''));
+            }
+            if (live?.routeReview) line('线路恢复 · 正在比较前后约 20 秒的画面');
+            else if (live?.routeResult) {
+                const {status,before,after} = live.routeResult;
+                line('上次线路恢复 · '+({improved:'已改善',poor:'仍然较差',insufficient:'数据不足'})[status]);
+                if (before && after) line('接收帧率 '+fmt(before.fps,1)+' → '+fmt(after.fps,1)+' fps · 丢包 '+fmt(before.loss,1)+' → '+fmt(after.loss,1)+'% · 每次采样冻结 '+fmt(before.freezeMs)+' → '+fmt(after.freezeMs)+' ms');
+            }
             if(display){const line=document.createElement('div');line.className='stat-line';
                 line.textContent='本端估计上行 '+fmt(peer.availableMbps,2)+' Mbps'
                     +(peer.videoTargetFps?' · 视频目标 '+peer.videoTargetWidth+'×'+peer.videoTargetHeight+' / '+peer.videoTargetFps+' 帧 · 视频上限 '+fmt(peer.videoCeilingMbps,2)+' Mbps':'');

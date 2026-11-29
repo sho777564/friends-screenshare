@@ -22,6 +22,8 @@ test('a share log persists ordered events with only anonymous, allowlisted field
         logs.write([{ type: 'sample', id, roomMembers: 2, peers: [{ peer: 1, name: secret, path: 'TURN 中继', relayProtocol: 'udp', rttMs: 42,
             media: [{ kind: 'screen', direction: 'receive', fps: 59, jitterBufferMs: 38, codec: 'video/H264', fmtp: secret }] }] }]),
         logs.write([{ type: 'mark', id, message: secret }]),
+        logs.write([{type:'watch',id,peer:1,reason:'minimized'}, {type:'watch',id,peer:1,reason:'watching'},
+            {type:'route-result',id,peer:1,status:'poor',before:{fps:6,loss:12,name:secret},after:{fps:5,loss:10}}]),
         logs.finishAll('app-quit'),
     ]);
     await logs.write([{ type: 'start', id: '../outside', direction: 'send' }]);
@@ -30,8 +32,10 @@ test('a share log persists ordered events with only anonymous, allowlisted field
     const output = await fs.readFile(path.join(dir, files[0]), 'utf8');
     assert(!output.includes(secret));
     const entries = output.trim().split('\n').map(JSON.parse);
-    assert.deepEqual(entries.map(entry => entry.type), ['start', 'sample', 'mark', 'end']);
+    assert.deepEqual(entries.map(entry => entry.type), ['start', 'sample', 'mark', 'watch', 'watch', 'route-result', 'end']);
     assert.equal(entries[1].peers[0].media[0].jitterBufferMs, 38);
     assert.equal(entries[1].peers[0].rttMs, 42);
-    assert.equal(entries[3].reason, 'app-quit');
+    assert.deepEqual(entries.slice(3,5).map(e=>e.reason), ['minimized','watching']);
+    assert.equal(entries[5].before.fps,6);
+    assert.equal(entries.at(-1).reason, 'app-quit');
 });

@@ -34,16 +34,35 @@
         if (!quality.adaptive || bitrate >= width * height * Math.min(fps, 30) * .05) {
             return { width, height, fps: videoFrameTarget(full, bitrate), scale: 1, degradation: degradationFor(quality.mode) };
         }
-        const profile = limitedVideoProfiles.find(level => bitrate >= level.bitrate);
+        let profile = limitedVideoProfiles.find(level => bitrate >= level.bitrate);
+        if (quality.mode === 'detail' && bitrate >= 150_000) {
+            const larger = limitedVideoProfiles[Math.max(0, limitedVideoProfiles.indexOf(profile) - 1)];
+            profile = { height: larger.height, fps: Math.min(20, profile.fps) };
+        }
         const scale = Math.max(1, Math.max(width, height) / Math.round(profile.height * 16 / 9), Math.min(width, height) / profile.height);
         return {
             width: Math.floor(width / scale / 2) * 2,
             height: Math.floor(height / scale / 2) * 2,
             fps: Math.min(fps, profile.fps),
             scale,
-            degradation: 'maintain-framerate',
+            degradation: degradationFor(quality.mode === 'detail' ? 'detail' : 'motion'),
         };
     }
+    function deliveryWindow(rows) {
+        if (rows.length < 7 || rows.at(-1).at - rows[0].at < 12000) return null;
+        const mean = key => rows.reduce((sum, row) => sum + row[key], 0) / rows.length;
+        if (!rows.every(r => [r.loss, r.fps, r.freezeMs].every(Number.isFinite))) return null;
+        return { loss: mean('loss'), fps: mean('fps'), freezeMs: mean('freezeMs') };
+    }
+    function routeVerdict(before, after) {
+        if (!before || !after) return 'insufficient';
+        const pictureBetter = after.fps >= before.fps + 3 || after.freezeMs < before.freezeMs - 100;
+        if (after.fps < 12 && (after.loss >= 5 || after.freezeMs >= 400)) return 'poor';
+        const smooth = after.fps >= 27 && after.freezeMs < 100 && after.loss < 3;
+        return (pictureBetter || smooth) && after.fps >= before.fps - 2 && after.freezeMs <= before.freezeMs + 100
+            && after.loss <= before.loss + 2 ? 'improved' : 'poor';
+    }
+
     class VideoBudget {
         constructor() {
             this.bps = null;
@@ -105,7 +124,7 @@
                     this.goodSince = null;
                     this.probeBps = 0;
                 } else if (this.goodSince === null) this.goodSince = now;
-                if (this.goodSince !== null && now - this.goodSince >= 8000 && now - this.lastIncrease >= 4000) {
+                if (this.goodSince !== null && now - this.goodSince >= (sample.deliveryStable ? 4000 : 8000) && now - this.lastIncrease >= 4000) {
                     const step = current + Math.max(80_000, current * .35, Math.min(1_500_000, (networkBudget - current) * .3));
                     target = Math.min(maximum, Math.max(current, Math.min(networkBudget, step)));
                     this.lastIncrease = now;
@@ -420,9 +439,36 @@
             const bitrate = p.videoBudget.ceiling(maximum, this.quality.adaptive);
             const probe = Date.now() < p.videoBudget.probeUntil ? p.videoBudget.probeBps : 0;
             const ceiling = Math.min(maximum, Math.max(bitrate, probe));
-            return { ...quality, ...videoProfile(quality, bitrate, this.tracks.screen?.getSettings()), bitrate: ceiling / 1_000_000 };
+            const capture = this.tracks.screen?.getSettings() || {};
+            const profile = videoProfile(quality, bitrate, capture);
+            const recovery = p.videoRecovery;
+            if (recovery && quality.adaptive && quality.mode !== 'detail') {
+                profile.fps = Math.min(30, profile.fps);
+                const shortSide = Math.min(profile.width, profile.height);
+                if (shortSide > recovery.height) {
+                    const ratio = shortSide / recovery.height;
+                    profile.scale *= ratio;
+                    profile.width = Math.floor(profile.width / ratio / 2) * 2;
+                    profile.height = Math.floor(profile.height / ratio / 2) * 2;
+                }
+            }
+            return { ...quality, ...profile, bitrate: ceiling / 1_000_000 };
         }
-        async checkScreenRoute(p, sample, now = Date.now()) {
+        finishRouteReview(p, after = null) {
+            if (!p.routeReview) return;
+            const before = p.routeReview.before;
+            p.routeResult = { status: routeVerdict(before, after), before, after };
+            p.routeReview = null;
+            this.emit('route-result', { id:p.id, ...p.routeResult });
+        }
+        async checkScreenRoute(p, sample, now = Date.now(), watching = true) {
+            const screen = sample.media.find(m => m.kind === 'screen' && m.direction === 'receive');
+            const point = screen?.lossMeasured && { at:now, fps:screen.fps, freezeMs:screen.freezeMs, loss:screen.loss };
+            if (p.routeReview) {
+                const review = p.routeReview;
+                if (watching && point && now - review.started <= 22000) review.rows.push(point);
+                if (!watching || now - review.started >= 20000) this.finishRouteReview(p, watching ? deliveryWindow(review.rows) : null);
+            }
             if (!this.canSignal(p) || p.pc.connectionState !== 'connected') {
                 p.routeSamples = [];
                 return;
@@ -440,8 +486,7 @@
                 await p.queue;
             }
             if (now < (p.nextRouteCheck || 0) || p.makingOffer || p.pc.signalingState !== 'stable') return;
-            const incoming = sample.media.find(m => m.kind === 'screen' && m.direction === 'receive' && m.bitrate > 0);
-            if (!incoming || !incoming.lossMeasured || !Number.isFinite(sample.rttMs)) {
+            if (!watching || !point || !(screen.bitrate > 0) || !Number.isFinite(sample.rttMs)) {
                 p.routeSamples = [];
                 return;
             }
@@ -449,11 +494,13 @@
             const count = p.polite ? 16 : 12;
             const history = p.routeSamples ||= [];
             if (history.length && now - history[history.length - 1].at > 5000) history.length = 0;
-            history.push({ at: now, bad: sample.rttMs >= 250 && incoming.loss >= 5 });
+            history.push({ ...point, bad: sample.rttMs >= 250 && screen.loss >= 5 });
             if (history.length > count) history.shift();
             if (history.length < count || now - history[0].at < (count - 1) * 1500
                 || history.filter(s => s.bad).length < Math.ceil(count * 2 / 3)) return;
 
+            p.routeReview = { before:deliveryWindow(history.filter(row => now - row.at <= 20000)), started:now, rows:[] };
+            p.routeResult = null;
             history.length = 0;
             const repeated = p.nextRouteCheck && now < p.nextRouteCheck + 180000;
             p.routeRetryDelay = repeated ? Math.min(720000, (p.routeRetryDelay || 90000) * 2) : 180000;
@@ -465,6 +512,32 @@
             if (p.pc.signalingState === 'have-local-offer') {
                 p.routeOffer = { sdp: p.pc.localDescription.sdp, expires: now + 15000 };
             }
+        }
+        updateVideoRecovery(p, outgoing, loss, now = Date.now()) {
+            if (this.quality.mode === 'detail') { p.videoRecovery = null; return; }
+            const settings = this.tracks.screen.getSettings();
+            const full = Math.min(settings.width || this.quality.width, settings.height || this.quality.height);
+            const desired = videoProfile(this.quality, p.videoBudget.bps, settings);
+            const height = Math.min(desired.height, desired.width);
+            let recovery = p.videoRecovery;
+            // Start recovery at a size where 30 fps can fit a modest budget.
+            const startHeight = Math.min(full, Math.max(height, 360));
+            if (height < full && (!recovery || startHeight < recovery.height)) {
+                recovery = p.videoRecovery = { height:startHeight, good:0 };
+            }
+            if (!recovery) return;
+            const delivered = p.screenFeedback ? (now - p.delivered?.at < 5500 ? p.delivered : null) : outgoing;
+            const target = Math.min(30, this.quality.fps, settings.frameRate || 30);
+            const nearTarget = delivered && delivered.fps >= target * .88 && Math.min(delivered.width || delivered.height, delivered.height) >= recovery.height * .9;
+            // Static content has no 30 distinct frames to confirm. Use sustained spare capacity instead.
+            const quiet = outgoing.captureFps > 0 && outgoing.captureFps < target * .8 && loss < 1
+                && delivered && delivered.fps > 0 && delivered.fps >= outgoing.captureFps * .85;
+            recovery.good = (nearTarget || quiet) && loss < 2 && p.videoBudget.goodSince !== null ? recovery.good + 1 : 0;
+            if (recovery.good < (quiet && !nearTarget ? 6 : 3) || height < recovery.height) return;
+            if (recovery.height >= full) { p.videoRecovery = null; return; }
+            if (height === recovery.height) return;
+            recovery.height = Math.min(height, full, recovery.height < 720 ? 720 : full);
+            recovery.good = 0;
         }
         async adaptVideo(stats) {
             const screen = this.tracks.screen;
@@ -481,7 +554,9 @@
                 const audioReserve = (this.tracks.voice?.enabled ? VOICE_BITRATE : 0)
                     + (this.tracks.sound?.enabled ? Math.min(SOUND_BITRATE, Math.max(128_000, soundRate * 1.15)) : 0);
                 const remoteLoss = Math.max(0, ...sent.map(m => m.remoteLossFresh ? m.remoteLoss : 0));
-                p.videoBudget.update({ ...sample, remoteLoss, audioReserve, sentVideoBps: outgoing.bitrate }, maximum);
+                const deliveryStable = p.videoRecovery?.good >= 2 && remoteLoss < 2 && this.quality.mode !== 'detail';
+                p.videoBudget.update({ ...sample, remoteLoss, audioReserve, deliveryStable, sentVideoBps: outgoing.bitrate }, maximum);
+                this.updateVideoRecovery(p, outgoing, remoteLoss);
                 await this.applySenderQuality(p, 'screen');
                 const profile = this.encodingQuality(p);
                 sample.videoCeilingMbps = profile.bitrate;
@@ -503,7 +578,7 @@
             channel.onopen = () => {
                 channel.send(JSON.stringify({
                     type: 'hello', version: '2.5.0', identity: this.uuid,
-                    participants: MAX_PARTICIPANTS, control: 2, chatImage: 1, friendRequests: 1,
+                    screenFeedback: 1, participants: MAX_PARTICIPANTS, control: 2, chatImage: 1, friendRequests: 1,
                 }));
                 this.emit('dataready', { id: p.id });
             };
@@ -514,16 +589,23 @@
                 if (!data) return;
                 if (data.type === 'hello' && typeof data.version === 'string' && data.version.length < 32) {
                     p.clientVersion = data.version;
+                    p.screenFeedback = data.screenFeedback === 1;
                     p.controlProtocol = data.control;
                     p.chatImage = data.chatImage === 1;
                     p.friendRequests = data.friendRequests === 1;
                     if (/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(data.identity || '')) p.identity = data.identity;
                     this.emit('compatibility', { id: p.id, version: data.version, control: data.control });
+                } else if (data.type === 'screen-feedback' && Number.isFinite(data.fps) && data.fps >= 0 && data.fps <= 240
+                    && Number.isFinite(data.height) && data.height > 0 && data.height <= 16384) {
+                    p.delivered = { fps:data.fps, height:data.height, at:Date.now() };
                 } else if (data.type === 'peer-leaving') {
                     if (this.peers.get(p.id) === p) this.removePeer(p.id);
                 } else if (data.type === 'viewer' && typeof data.video === 'boolean') {
                     if (p.remoteVideoEnabled === data.video) return;
                     p.remoteVideoEnabled = data.video;
+                    p.delivered = null;
+                    if (p.videoRecovery) p.videoRecovery.good = 0;
+                    this.emit('viewer-request', { id:p.id, reason:data.video ? 'watching' : data.reason });
                     this.applySenderQuality(p, 'screen').catch(error => this.fail(error));
                 } else if (['chat', 'state', 'control', 'friend-request'].includes(data.type)) {
                     this.emit('data', { id: p.id, name: p.name, data });
@@ -534,8 +616,8 @@
             const value=JSON.stringify(data);if(value.length>10000)throw new Error('消息过长');
             let sent=false;for(const p of this.peers.values())if(p.channel?.readyState==='open'){p.channel.send(value);sent=true;}return sent;
         }
-        requestPeerVideo(id, enabled) {
-            return this.sendPeerData(id, { type: 'viewer', video: enabled });
+        requestPeerVideo(id, enabled, reason) {
+            return this.sendPeerData(id, { type: 'viewer', video: enabled, reason });
         }
         sendPeerData(id, payload) {
             const channel = this.peers.get(id)?.channel;
@@ -636,6 +718,9 @@
         }
         async setTrack(kind, track, stream = null) {
             if (!KINDS.includes(kind)) throw new Error('Unknown media kind');
+            if (kind === 'screen' && this.tracks.screen !== track) {
+                for (const p of this.peers.values()) { p.videoRecovery = null; p.delivered = null; }
+            }
             this.tracks[kind] = track || null;
             this.streams[kind] = track ? (stream || new MediaStream([track])) : null;
             if (track && 'contentHint' in track) track.contentHint = kind === 'screen' ? videoHint(this.quality.mode) : kind === 'sound' ? 'music' : 'speech';
@@ -710,6 +795,7 @@
         }
         removePeer(id) {
             const p = this.peers.get(id); if (!p) return;
+            this.finishRouteReview(p);
             clearTimeout(p.fallbackTimer);
             clearTimeout(p.recoveryTimer);
             clearTimeout(p.retireTimer);

@@ -71,6 +71,11 @@ class ShareLog {
         void this.write(entries);
     }
 
+    peerEvent(key, type, details, peer = key) {
+        const log = this.active.get(key);
+        if (log) void this.write([{ id:log.id, type, peer:this.alias(log, peer), ...details }]);
+    }
+
     event(type, details = {}) {
         return this.write([...this.active.values()].map(log => ({ type, id: log.id, ...details })));
     }

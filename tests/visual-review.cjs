@@ -107,19 +107,35 @@ async function run() {
     await check('Signal button opens network details', "!$('statsPanel').hidden && $('connectionDetails').getAttribute('aria-expanded')==='true'");
     await evaluate("$('connectionDetails').click()");
     await check('Signal button collapses details', "$('statsPanel').hidden && $('connectionDetails').getAttribute('aria-expanded')==='false'");
+    await evaluate(`window.sampleTrend=async()=>{const p=call.peers.get('preview-lin');for(const delay of [4000,2000]) signalTrend(p,(await call.stats())[0],Date.now()-delay);recentStats=await call.stats();renderNetworkStatus()};void 0`);
+    await evaluate('sampleTrend()');
     await shot('08-call');
     await evaluate("call.signal('disconnected',{cause:'transport close'})");
     await check('Reconnecting status keeps the room and shared screen', `$('connectionLabel').textContent==='信令重连中' && joined && cards.get('preview-lin').video.srcObject===previewStream && !$('leave').disabled`);
     await shot('30-network-reconnecting');
     await evaluate(`(async()=>{previewLink={rttMs:195,media:[{loss:5.2,lossMeasured:true}]};recentStats=await call.stats();call.signal('connected')})()`);
+    await check('One bad measurement does not collapse a healthy signal', 'countLitBars()>=3');
+    await evaluate("signalHistory.delete(call.peers.get('preview-lin'));sampleTrend()");
     await check('High RTT and loss are visible after reconnect', `$('networkSummary').textContent==='较差 · 195 ms · 丢包 5.2%' && document.querySelector('.connection-panel').dataset.network==='poor'`);
     await check('Poor media lights only one bar', "countLitBars()===1");
     await shot('31-network-poor');
+    await evaluate(`previewLink.media=[
+        {kind:'screen',direction:'receive',width:1280,height:720,bitrate:900000,fps:21,loss:5.2,lossMeasured:true,freezeMs:700},
+        {kind:'voice',direction:'send',bitrate:28000,remoteLossFresh:true,remoteLoss:0}];
+        call.peers.get('preview-lin').routeResult={status:'improved',before:{fps:7,loss:12,freezeMs:900},after:{fps:21,loss:5.2,freezeMs:700}};
+        $('connectionDetails').click()`);
+    await pause(2200);
+    await check('Details separate received video from remote voice feedback and show recovery evidence',
+        `$('stats').textContent.includes('的画面 · 卡顿') && $('stats').textContent.includes('接收你的语音 · 良好') && $('stats').textContent.includes('7.0 → 21.0')`);
+    await shot('32-directional-quality');
+    await evaluate(`$('connectionDetails').click();call.peers.get('preview-lin').routeResult=null`);
     for (const [rttMs,loss,level] of [[68,0,3],[32,2.5,2]]) {
         await evaluate(`(async()=>{previewLink={rttMs:${rttMs},media:[{loss:${loss},lossMeasured:true}]};recentStats=await call.stats();renderNetworkStatus()})()`);
+        await evaluate("signalHistory.delete(call.peers.get('preview-lin'));sampleTrend()");
         await check('Visible bars reflect RTT or loss: '+level, 'countLitBars()==='+level);
     }
     await evaluate(`(async()=>{previewLink={rttMs:32,media:[]};recentStats=await call.stats();renderNetworkStatus()})()`);
+    await evaluate("signalHistory.delete(call.peers.get('preview-lin'));sampleTrend()");
     await check('Missing packet loss data is not presented as zero', `$('networkSummary').textContent==='良好 · 32 ms'`);
     await check('Both volume controls fit above the call dock',"[...cards.get('preview-lin').card.querySelectorAll('.volume-control')].every(el=>el.getBoundingClientRect().bottom<document.querySelector('.call-controls').getBoundingClientRect().top)");
     await evaluate(`(async()=>{

@@ -9,7 +9,7 @@ async function run(){const clients=[],managers=[],remotes=[],tracks=[],timers=[]
   if(publicSignal)report.scope=report.scope.replace('local signaling','PUBLIC MiroTalk signaling in a generated random test room');
   const ids=['a','b','c','d'],names=['共享方','同学乙','同学丙','围观丁'],errors=[];
   for(let i=0;i<4;i++){const c=new FriendsMedia.Conference({name:names[i]});clients.push(c);c.addEventListener('error',e=>errors.push(e.detail.message));if(!publicSignal)c.socket={id:ids[i],connected:true,emit(type,data){const to=clients[ids.indexOf(data.peer_id)];if(type==='relaySDP')queueMicrotask(()=>to.receiveDescription({peer_id:ids[i],session_description:data.session_description}).catch(e=>errors.push(e.message)));if(type==='relayICE')queueMicrotask(()=>to.receiveIce({peer_id:ids[i],ice_candidate:data.ice_candidate}).catch(e=>errors.push(e.message)));}};}
-  ctx=new AudioContext();await ctx.resume();
+  ctx=new AudioContext({sinkId:{type:'none'}});await ctx.resume();
   for(let i=0;i<4;i++){
    for(const [kind,hz] of [['voice',220+i*40],['sound',660+i*60]]){const osc=ctx.createOscillator(),gain=ctx.createGain(),dest=ctx.createMediaStreamDestination();gain.gain.value=.1;osc.frequency.value=hz;osc.connect(gain).connect(dest);osc.start();tracks.push(...dest.stream.getTracks());await clients[i].setTrack(kind,dest.stream.getAudioTracks()[0],dest.stream);}
    const canvas=document.createElement('canvas');canvas.width=640;canvas.height=360;$('surface').append(canvas);const g=canvas.getContext('2d');const draw=()=>{g.fillStyle=['#123','#213','#132','#321'][i];g.fillRect(0,0,640,360);g.fillStyle='#9af';g.fillRect((Date.now()/9+i*40)%600,20,40,300);};draw();timers.push(setInterval(draw,33));const stream=canvas.captureStream(30);tracks.push(...stream.getTracks());await clients[i].setTrack('screen',stream.getVideoTracks()[0],stream);
@@ -148,11 +148,18 @@ async function run(){const clients=[],managers=[],remotes=[],tracks=[],timers=[]
    const viewerPeer = friend.peers.get(ids[0]);
    const iceUser = pc => pc.localDescription.sdp.match(/^a=ice-ufrag:(.+)$/m)[1];
    const beforeRestart = iceUser(viewerPeer.pc);
-   const badScreen = { rttMs:466, media:[{kind:'screen',direction:'receive',bitrate:24000,lossMeasured:true,loss:12.5}] };
+   friend.sendPeerData(ids[0], {type:'screen-feedback',fps:29.5,height:360});
+   await until(() => original.delivered?.fps === 29.5, 'viewer feedback over the data channel');
+   const badScreen = { rttMs:466, media:[{kind:'screen',direction:'receive',bitrate:24000,lossMeasured:true,loss:12.5,fps:6,freezeMs:700}] };
    const start = Date.now() - 32000;
    for (let i = 0; i < 16; i++) await friend.checkScreenRoute(viewerPeer, badScreen, start+i*2000);
    await until(() => iceUser(viewerPeer.pc) !== beforeRestart && viewerPeer.pc.signalingState === 'stable'
      && viewerPeer.pc.connectionState === 'connected', 'quality-driven ICE restart');
+   for (let i=1;i<=10;i++) await friend.checkScreenRoute(viewerPeer, {rttMs:32,media:[{
+     kind:'screen',direction:'receive',bitrate:1000000,fps:30,lossMeasured:true,loss:0,freezeMs:0,
+   }]}, start+30000+i*2000);
+   check('Recovery comparison uses delivered frames and freeze time', viewerPeer.routeResult?.status==='improved'
+     && viewerPeer.routeResult.before.fps===6 && viewerPeer.routeResult.after.fps===30);
    const pre = await viewerPeer.pc.getStats();
    await until(async () => [...(await viewerPeer.pc.getStats()).values()].filter(r =>
      r.type === 'inbound-rtp' && r.bytesReceived > (pre.get(r.id)?.bytesReceived ?? r.bytesReceived)).length === 3,
