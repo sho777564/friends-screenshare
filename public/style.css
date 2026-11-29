@@ -430,17 +430,37 @@ button svg,[data-icon] svg {
   font-size:11px;
   font-weight:500
 }
-.connection-title button {
-  margin-left:auto;
-  background:none;
+.connection-title .signal-meter {
+  margin:-5px -5px -5px auto;
+  width:30px;
+  height:26px;
+  display:inline-flex;
+  align-items:flex-end;
+  justify-content:center;
+  gap:2px;
+  padding:4px 5px 5px;
+  background:transparent;
   border:0;
-  padding:0;
-  color:var(--quiet)
+  border-radius:4px;
+  color:var(--green)
 }
-.connection-title svg {
-  width:16px;
-  height:16px
+.signal-meter:hover,.signal-meter[aria-expanded="true"] { background:var(--surface-hover) }
+.signal-meter:focus-visible { outline:2px solid var(--accent); outline-offset:1px }
+.signal-meter span {
+  width:3px;
+  background:#55555e;
+  border-radius:1px;
 }
+.signal-meter span:nth-child(1) { height:4px }
+.signal-meter span:nth-child(2) { height:8px }
+.signal-meter span:nth-child(3) { height:12px }
+.signal-meter span:nth-child(4) { height:16px }
+.connection-title .signal-meter[data-level="2"] { color:var(--amber) }
+.connection-title .signal-meter[data-level="1"] { color:var(--red) }
+.signal-meter[data-level="1"] span:first-child,
+.signal-meter[data-level="2"] span:nth-child(-n+2),
+.signal-meter[data-level="3"] span:nth-child(-n+3),
+.signal-meter[data-level="4"] span { background:currentColor }
 .dot {
   width:5px;
   height:5px;

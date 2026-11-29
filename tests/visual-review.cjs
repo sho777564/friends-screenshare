@@ -57,6 +57,9 @@ async function run() {
     await shot('26-release-notes');
     await evaluate("$('dismissInstalledRelease').click();showInstalledRelease()");
     await check('Dismissing release notes persists for the exact version', "$('installedRelease').hidden && localStorage.getItem('friendsDismissedRelease-"+release.version+"')==='1'");
+
+    await evaluate(`window.countLitBars=()=>[...$('connectionDetails').children].filter(bar=>getComputedStyle(bar).backgroundColor===getComputedStyle($('connectionDetails')).color).length;void 0`);
+    await check('Waiting for a call leaves all signal bars dim', "countLitBars()===0");
     await shot('01-idle');
     await check('Idle primary action and invitation are visible',"!$('joinOpen').hidden && $('emptyInvite').getBoundingClientRect().height>0");
     await check('Icon-only call dock retains accessible button names', "['mic','deafen','share','shareSound','leave'].every(id=>$(id).getAttribute('aria-label')) && !document.querySelector('.control-item > span, .controls-labels, #phoneStatus, .header-subtitle, .tips-line')");
@@ -99,13 +102,23 @@ async function run() {
     `);
     await evaluate(`(async()=>{recentStats=await call.stats();renderNetworkStatus()})()`);
     await check('Lower left connection status shows measured RTT, loss and path', `$('networkSummary').textContent==='良好 · 32 ms · 丢包 0.0%' && $('connectionLabel').textContent.includes('直连') && $('networkSummary').getBoundingClientRect().left < 35`);
+    await check('Good media lights all four bars', "countLitBars()===4");
+    await evaluate("$('connectionDetails').click()");
+    await check('Signal button opens network details', "!$('statsPanel').hidden && $('connectionDetails').getAttribute('aria-expanded')==='true'");
+    await evaluate("$('connectionDetails').click()");
+    await check('Signal button collapses details', "$('statsPanel').hidden && $('connectionDetails').getAttribute('aria-expanded')==='false'");
     await shot('08-call');
     await evaluate("call.signal('disconnected',{cause:'transport close'})");
     await check('Reconnecting status keeps the room and shared screen', `$('connectionLabel').textContent==='信令重连中' && joined && cards.get('preview-lin').video.srcObject===previewStream && !$('leave').disabled`);
     await shot('30-network-reconnecting');
     await evaluate(`(async()=>{previewLink={rttMs:195,media:[{loss:5.2,lossMeasured:true}]};recentStats=await call.stats();call.signal('connected')})()`);
     await check('High RTT and loss are visible after reconnect', `$('networkSummary').textContent==='较差 · 195 ms · 丢包 5.2%' && document.querySelector('.connection-panel').dataset.network==='poor'`);
+    await check('Poor media lights only one bar', "countLitBars()===1");
     await shot('31-network-poor');
+    for (const [rttMs,loss,level] of [[68,0,3],[32,2.5,2]]) {
+        await evaluate(`(async()=>{previewLink={rttMs:${rttMs},media:[{loss:${loss},lossMeasured:true}]};recentStats=await call.stats();renderNetworkStatus()})()`);
+        await check('Visible bars reflect RTT or loss: '+level, 'countLitBars()==='+level);
+    }
     await evaluate(`(async()=>{previewLink={rttMs:32,media:[]};recentStats=await call.stats();renderNetworkStatus()})()`);
     await check('Missing packet loss data is not presented as zero', `$('networkSummary').textContent==='良好 · 32 ms'`);
     await check('Both volume controls fit above the call dock',"[...cards.get('preview-lin').card.querySelectorAll('.volume-control')].every(el=>el.getBoundingClientRect().bottom<document.querySelector('.call-controls').getBoundingClientRect().top)");

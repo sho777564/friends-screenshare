@@ -244,6 +244,11 @@ async function joinRoom(mode='manual'){
     } finally { roomJoinInProgress=false; }
 }
 $('roomForm').onsubmit=event=>{event.preventDefault();run(joinRoom,'room');};
+function measuredLoss(peer) {
+    const losses = peer.media.map(m => m.lossMeasured ? m.loss : m.remoteLossFresh ? m.remoteLoss : null)
+        .filter(Number.isFinite);
+    return losses.length ? Math.max(...losses) : null;
+}
 function renderNetworkStatus() {
     const summary = $('networkSummary');
     const panel = summary.closest('.connection-panel');
@@ -252,8 +257,7 @@ function renderNetworkStatus() {
     const connected = active.filter(p => (p.pc.connectionState || byId.get(p.id)?.state) === 'connected');
     const samples = connected.map(p => byId.get(p.id)).filter(Boolean);
     const rtts = samples.map(p => p.rttMs).filter(Number.isFinite);
-    const losses = samples.flatMap(p => p.media.map(m => m.lossMeasured ? m.loss : m.remoteLossFresh ? m.remoteLoss : null))
-        .filter(Number.isFinite);
+    const losses = samples.map(measuredLoss).filter(Number.isFinite);
     const rtt = rtts.length ? Math.max(...rtts) : null;
     const loss = losses.length ? Math.max(...losses) : null;
     const poor = rtt >= 180 || loss >= 5;
@@ -280,13 +284,18 @@ function renderNetworkStatus() {
         description = '正在连接房间信令';
     }
 
+    const level = !metrics ? 0 : poor ? 1 : warning ? 2 : rtt >= 60 || loss >= 1 ? 3 : 4;
     if (metrics) {
-        const grade = poor ? '较差' : warning ? '波动' : '良好';
+        const grade = ['','较差','波动','尚可','良好'][level];
         const measurement = [rtt === null ? null : Math.round(rtt) + ' ms',
             loss === null ? null : '丢包 ' + loss.toFixed(1) + '%'].filter(Boolean).join(' · ');
         description = grade + ' · ' + measurement;
     }
     $('connectionLabel').textContent = title;
+    const meter = $('connectionDetails');
+    meter.dataset.level = String(level);
+    meter.title = title + ' · ' + description + '（点击查看详情）';
+    meter.setAttribute('aria-label', '网络详情，' + title + '，' + (level ? level + '/4 格，' : '') + description);
     summary.textContent = description;
     summary.title = metrics && connected.length > 1 ? '显示各媒体连接采样中的最高延迟和丢包率' : '';
     panel.dataset.network = tone;
@@ -732,7 +741,12 @@ document.addEventListener('keydown',event=>{
     const index=event.key==='Home'?0:event.key==='End'?buttons.length-1:(current+(/Down|Right/.test(event.key)?1:-1)+buttons.length)%buttons.length;
     buttons[index].focus();buttons[index].click();
 });
-$('connectionDetails').onclick=()=>{$('statsPanel').hidden=!$('statsPanel').hidden;if(!$('statsPanel').hidden)$('statsPanel').scrollIntoView({behavior:'smooth',block:'nearest'});};
+$('connectionDetails').onclick = () => {
+    const panel = $('statsPanel');
+    panel.hidden = !panel.hidden;
+    $('connectionDetails').setAttribute('aria-expanded', String(!panel.hidden));
+    if (!panel.hidden) panel.scrollIntoView({ block:'nearest' });
+};
 $('diagnosticsOpen').onclick=()=>{location.href='/native-test.html';};
 native?.onShortcut(action=>{if(action==='mic')run(toggleMic);else if(action==='deafen')toggleDeafen();});
 native?.onInvite?.(room=>run(async()=>{if(!FriendsRooms.valid(room))return;await roomBoot;$('room').value=room;if(joined&&call.room!==room)joinDialog(true);else await quickJoin('invite');},'room'));
@@ -785,7 +799,12 @@ setInterval(async()=>{
                 signal: call.socket?.connected ? 'connected' : 'disconnected', capture: shareCapture(), quality: quality(),
             });
         }
-        for(const peer of peers){const box=document.createElement('div');box.className='stat-peer';const title=document.createElement('strong');title.textContent=peer.name+' · '+peer.path+' / '+peer.protocol.toUpperCase()+' · RTT '+fmt(peer.rttMs)+' ms';box.append(title);
+        if (!peers.length) $('stats').textContent = joined ? '等待朋友加入后测量网络质量' : '加入通话后显示网络质量';
+        for(const peer of peers){const box=document.createElement('div');box.className='stat-peer';const title=document.createElement('strong');
+            const loss = measuredLoss(peer);
+            title.textContent=peer.name+' · '+peer.path+' / '+peer.protocol.toUpperCase()+' · RTT '+fmt(peer.rttMs)+' ms'
+                +' · 丢包 '+(loss === null ? '—' : fmt(loss, 1)+'%');
+            box.append(title);
             if(display){const line=document.createElement('div');line.className='stat-line';
                 line.textContent='本端估计上行 '+fmt(peer.availableMbps,2)+' Mbps'
                     +(peer.videoTargetFps?' · 视频目标 '+peer.videoTargetWidth+'×'+peer.videoTargetHeight+' / '+peer.videoTargetFps+' 帧 · 视频上限 '+fmt(peer.videoCeilingMbps,2)+' Mbps':'');

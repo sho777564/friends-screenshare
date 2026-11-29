@@ -45,7 +45,9 @@
           <div class="connection-title">
             <span class="dot"></span>
             <strong id="connectionLabel">尚未连接</strong>
-            <button id="connectionDetails" title="连接详情" data-icon="signal"></button>
+            <button type="button" id="connectionDetails" class="signal-meter" data-level="0" title="查看网络详情" aria-label="查看网络详情，暂无测量" aria-controls="statsPanel" aria-expanded="false">
+              <span aria-hidden="true"></span><span aria-hidden="true"></span><span aria-hidden="true"></span><span aria-hidden="true"></span>
+            </button>
           </div>
           <p id="roomLabel">一起看 / 好友房间</p>
           <p id="networkSummary" class="network-summary">通话后显示网络质量</p>
