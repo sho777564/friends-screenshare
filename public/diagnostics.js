@@ -28,6 +28,10 @@
         'room-locked', 'room-full', 'room-rejected', 'lobby', 'already-joining', 'call-timeout', 'cancelled',
         'remote-room-failed', 'contact-busy', 'contact-offline',
         'network', 'timeout', 'disk-full', 'checksum', 'port-in-use', 'unsupported', 'application-error']);
+    const remoteReasons = new Set(['parent-exit','parent-watch-failed','helper-pipe','helper-exit','helper-spawn',
+        'helper-start-timeout','helper-version','invalid-helper','invalid-message','invalid-utf8','pipe-read-failed',
+        'reader-failed','invalid-input','invalid-bounds','hook-failed','cursor-overlay-unsupported','heartbeat-timeout',
+        'session-locked','grant-timeout','grant-ready','window-hidden','quit']);
     const callOutcomes = new Set(['accepted','missed','unanswered','declined','busy','cancelled','failed']);
     const voicePaths = new Set(['P2P 直连', 'TURN 中继']);
     const voiceMetrics = {
@@ -81,7 +85,7 @@
             if (record.event === 'outcome' && callOutcomes.has(record.outcome)) entry.outcome = record.outcome;
             if (Number.isFinite(record.elapsedMs) && record.elapsedMs >= 0 && record.elapsedMs <= 120000) entry.elapsedMs = Math.round(record.elapsedMs);
         }
-        if (reasons.has(record.reason)) entry.reason = record.reason;
+        if (reasons.has(record.reason) || record.area === 'remote' && remoteReasons.has(record.reason)) entry.reason = record.reason;
         if (errorNames.has(record.errorName)) entry.errorName = record.errorName;
         if (codes.has(record.code)) entry.code = record.code;
         if (Number.isInteger(record.attempt) && record.attempt > 0 && record.attempt <= 1_000_000) entry.attempt = record.attempt;

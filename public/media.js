@@ -665,8 +665,10 @@
         sendControl(peer,payload){
             const channel=this.peers.get(peer)?.channel;
             if(channel?.readyState!=='open')return false;
-            const stopping=payload.action==='stop'||(payload.action==='pointers'&&payload.cursors?.length===0);
-            if(channel.bufferedAmount>16384&&!stopping)return false;
+            const inputType=payload.input?.type;
+            const transient=(payload.action==='pointers'&&payload.cursors?.length>0)||
+                (payload.action==='input'&&(inputType==='move'||inputType==='ping'))||payload.action==='busy';
+            if(channel.bufferedAmount>16384&&transient)return false;
             const value=JSON.stringify({type:'control',payload});
             if(value.length>2000)return false;
             try{channel.send(value);return true;}catch{return false;}

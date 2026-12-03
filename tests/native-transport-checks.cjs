@@ -29,6 +29,21 @@ async function runChecks(){const checks=[],sessions=[];
         await s.end();check('Real EOF alone reports parent-exit',s.events.at(-1)?.reason==='parent-exit');
         const broken=session();await broken.event('ready');broken.proc.stdin.write(Buffer.from([0xff,0x0a]));await broken.event('transport-error',0,e=>e.reason==='invalid-utf8');await broken.until(()=>broken.exit);check('Invalid UTF-8 reports encoding failure rather than parent-exit',broken.events.some(e=>e.reason==='invalid-utf8')&&!broken.events.some(e=>e.reason==='parent-exit'));
         const production=session([]);const normal=await production.event('ready');await wait(150);check('Production launch starts UTF-8 reader without enabling input',normal.protocol===4&&normal.dryRun===false&&!production.exit);await production.end();
+        const explicit=session();await explicit.event('ready');
+        explicit.send({type:'grant',left:0,top:0,width:640,height:480,local:'我',remote:'朋友'});
+        await explicit.event('granted');
+        explicit.send({type:'button',x:.3,y:.4,button:0,action:'down'});
+        explicit.send({type:'shutdown'});
+        await explicit.event('stopped',0,e=>e.reason==='revoked');
+        const stopped=await explicit.until(()=>explicit.exit);
+        check('Explicit shutdown closes the helper without waiting for stdin EOF',stopped.code===0);
+        const owner=spawn(process.execPath,['-e','process.stdin.resume()'],{windowsHide:true,stdio:['pipe','ignore','ignore']});
+        try{
+            const watched=session(['--ipc-test','--parent-pid',String(owner.pid)]);
+            await watched.event('ready');owner.stdin.end();
+            await watched.event('stopped',0,e=>e.reason==='parent-exit');
+            check('Native helper closes when the parent process exits even with an open pipe',(await watched.until(()=>watched.exit)).code===0);
+        }finally{owner.stdin.end();}
         await runBridgeChecks(check,sessions);
         await runGroupBridgeChecks(check,sessions);
         return {passed:true,checks,scope:'Real native executable and production IPC bridge; OS input is replaced only by --ipc-test. No hooks, remote access grant or OS input injection.'};
@@ -51,8 +66,13 @@ async function runBridgeChecks(check,sessions){
         check('A later grant starts a fresh helper',!!again.token&&processes.length===2);
         processes[1].proc.stdin.end();await processes[1].until(()=>processes[1].exit);await wait(30);check('Child exit revokes token immediately',!await invoke('remote:input',again.token,2,{type:'ping'}));
         const fresh=await invoke('remote:grant','p','我');check('Bridge can restart helper after EOF',!!fresh.token&&processes.length===3);
+        await bridge.stopAll('window-hidden');
+        check('Closing to the tray revokes native authority and waits for the helper',processes[2].exit?.code===0
+            && hotkeys.size===0 && !await invoke('remote:input',fresh.token,1,{type:'ping'}));
+        const afterTray=await invoke('remote:grant','p','重新开始');
+        check('A new explicit consent works after the prior session closes',!!afterTray.token&&processes.length===4);
         await bridge.stopAll('quit');
-        check('Quit waits for the last helper to exit',processes[2].exit?.code===0&&hotkeys.size===0);
+        check('Quit waits for the last helper to exit',processes[3].exit?.code===0&&hotkeys.size===0);
     }finally{app.emit('before-quit');}
 }
 async function runGroupBridgeChecks(check,sessions){

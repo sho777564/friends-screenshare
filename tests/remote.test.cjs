@@ -30,13 +30,80 @@ test('unsolicited input or grant never controls native input; approved session s
 test('declining a session never invokes native grant',async()=>{
  const c=new FakeCall();let grants=0;const r=new Remote(c,{onEvent(){},grant:async()=>{grants++;},stop:async()=>{}});c.receive({action:'request',id:crypto.randomUUID()});await tick();r.deny();assert.equal(grants,0);assert.equal(c.sent.at(-1).payload.action,'denied');await r.close();
 });
-test('stop and cursor cleanup are queued when pointer updates are throttled',()=>{
+test('control requests, clicks, key releases and stop are queued when pointer updates are throttled',()=>{
  const conference=new Conference({socketFactory:()=>{}});
  const sent=[];
  const channel={readyState:'open',bufferedAmount:17000,send:value=>sent.push(JSON.parse(value).payload)};
  conference.peers.set('p',{channel});
  assert.equal(conference.sendControl('p',{action:'input',input:{type:'move'}}),false);
- assert.equal(conference.sendControl('p',{action:'stop',id:'call'}),true);
- assert.equal(conference.sendControl('p',{action:'pointers',cursors:[]}),true);
- assert.deepEqual(sent,[{action:'stop',id:'call'},{action:'pointers',cursors:[]}]);
+ assert.equal(conference.sendControl('p',{action:'pointers',cursors:[{id:'host'}]}),false);
+ const critical=[{action:'request',id:'call'},{action:'granted',id:'call'},
+  {action:'input',input:{type:'button',action:'down',button:0,x:.1,y:.2}},
+  {action:'input',input:{type:'button',action:'up',button:0,x:.1,y:.2}},
+  {action:'input',input:{type:'key',action:'up',vk:65}},
+  {action:'stop',id:'call'},{action:'pointers',cursors:[]}];
+ for(const message of critical)assert.equal(conference.sendControl('p',message),true);
+ assert.deepEqual(sent,critical);
+});
+test('a disconnected click ends control and reports the connection failure',async()=>{
+ const c=new FakeCall(),r=new Remote(c,{onEvent(){},stop:async()=>{}});
+ const errors=[];r.addEventListener('error',e=>errors.push(e.detail.message));
+ try{
+  r.request('p');c.receive({action:'granted',id:r.requested.id});
+  const send=c.sendControl.bind(c);
+  c.sendControl=(peer,payload)=>payload.action==='input'?false:send(peer,payload);
+  r.sendInput({type:'move',x:.1,y:.2});assert(r.control);
+  r.sendInput({type:'button',action:'down',button:0,x:.1,y:.2});
+  assert.equal(r.control,null);
+  assert.equal(c.sent.at(-1).payload.action,'stop');
+  assert.match(errors[0],/控制连接已中断/);
+ }finally{await r.close();}
+});
+test('a detached sharing peer clears spectator cursors immediately',async()=>{
+ const c=new FakeCall(),r=new Remote(c,{onEvent(){},stop:async()=>{}});
+ const frames=[];r.addEventListener('cursors',e=>frames.push(e.detail.cursors));
+ try{
+  c.receive({action:'pointers',cursors:[{id:'host',name:'同学',x:.4,y:.5,color:'#31d5e7'}]});
+  assert.equal(frames.at(-1).length,1);
+  c.peers.get('p').retiring=true;
+  c.dispatchEvent(new CustomEvent('peer-detached',{detail:{id:'p'}}));
+  await tick();
+  assert.deepEqual(frames.at(-1),[]);
+  assert.equal(r.pointerUpdates.size,0);
+ }finally{await r.close();}
+});
+test('stopping control ignores a late cursor snapshot until a new grant',async()=>{
+ const c=new FakeCall(),r=new Remote(c,{onEvent(){},stop:async()=>{}});
+ const frames=[];r.addEventListener('cursors',e=>frames.push(e.detail.cursors));
+ const cursors=[{id:'my-pointer',name:'同学',x:.4,y:.5,color:'#31d5e7'}];
+ try{
+  r.request('p');c.receive({action:'granted',id:r.requested.id,actor:'my-pointer'});
+  c.receive({action:'pointers',cursors});assert.equal(frames.at(-1).length,1);
+  await r.stopControl();assert.deepEqual(frames.at(-1),[]);
+  c.receive({action:'pointers',cursors});assert.deepEqual(frames.at(-1),[]);
+  const other=[{...cursors[0],id:'other-pointer'}];
+  c.receive({action:'pointers',cursors:other});assert.deepEqual(frames.at(-1),other);
+  r.request('p');c.receive({action:'granted',id:r.requested.id,actor:'my-pointer'});
+  c.receive({action:'pointers',cursors});assert.equal(frames.at(-1).length,1);
+  r.nativeEvent({type:'stopped',reason:'window-hidden'});await tick();
+  assert.equal(r.control,null);assert.deepEqual(frames.at(-1),[]);
+ }finally{await r.close();}
+});
+test('a lost grant notification rolls back native input and a retry requires new consent',async()=>{
+ const c=new FakeCall(),stopped=[];
+ const r=new Remote(c,{onEvent(){},grant:async()=>({token:'token'}),stop:async peer=>stopped.push(peer)});
+ const original=c.sendControl.bind(c);
+ const errors=[];r.addEventListener('error',e=>errors.push(e.detail.message));
+ try{
+  c.sendControl=(peer,payload)=>payload.action==='granted'?false:original(peer,payload);
+  c.receive({action:'request',id:crypto.randomUUID()});
+  await r.allow();
+  assert.equal(r.hosts.size,0);
+  assert.deepEqual(stopped,['p']);
+  assert.match(errors[0],/授权已经撤销/);
+  c.sendControl=original;
+  c.receive({action:'request',id:crypto.randomUUID()});
+  await r.allow();
+  assert.equal(r.hosts.size,1);
+ }finally{await r.close();}
 });

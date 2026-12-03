@@ -104,7 +104,7 @@ app.whenReady().then(async()=>{
         ]).then(() => app.quit());
     });
     const audioHotkeys=enabled=>{if(localPreview||fileDiagnostics||multiDiagnostics||videoDiagnostics||uiDiagnostics||phoneDiagnostics)return;for(const [key,action] of [['CommandOrControl+Shift+M','mic'],['CommandOrControl+Shift+D','deafen']]){globalShortcut.unregister(key);if(enabled)globalShortcut.register(key,()=>mainWindow?.webContents.send('desktop:shortcut',action));}};
-    remoteBridge=require('./remote-ipc.cjs')({ipcMain,guarded,dialog,screen,app,globalShortcut,window:()=>mainWindow,audioHotkeys});
+    remoteBridge=require('./remote-ipc.cjs')({ipcMain,guarded,dialog,screen,app,globalShortcut,window:()=>mainWindow,audioHotkeys,recordDiagnostic});
     ses.setPermissionCheckHandler((wc,permission,origin,details)=>{
         if(wc?.id!==mainWindow?.webContents.id || !origin.startsWith(ORIGIN))return false;
         return ['media','display-capture','speaker-selection','clipboard-sanitized-write','fullscreen'].includes(permission);
@@ -197,6 +197,7 @@ app.whenReady().then(async()=>{
         event.preventDefault();
         if (miniWindow.active) miniWindow.set(false);
         if (hideToTray) {
+            void remoteBridge.stopAll('window-hidden');
             hiddenByClose = true;
             mainWindow.hide();
             sendViewerWindowState();

@@ -7,9 +7,11 @@
     function validCursors(list){return Array.isArray(list)&&list.length<=4&&list.every(p=>p&&typeof p.id==='string'&&p.id.length<=100&&typeof p.name==='string'&&p.name.length<=32&&/^#[0-9a-f]{6}$/i.test(p.color)&&[p.x,p.y].every(n=>typeof n==='number'&&Number.isFinite(n)&&n>=0&&n<=1));}
     class Remote extends EventTarget{
         constructor(call,native){super();this.call=call;this.native=native;this.hosts=new Map();this.requests=new Map();this.control=null;this.requested=null;this.authorizing=null;this.authorizeCancelled=false;
-            call.addEventListener('data',e=>{if(e.detail.data.type==='control')this.receive(e.detail).catch(error=>this.emit('error',{message:error.message}));});
-            for (const type of ['peerleft', 'peer-detached']) call.addEventListener(type,e=>this.removePeer(e.detail.id));native?.onEvent(e=>this.nativeEvent(e));
             this.pointerUpdates=new Map();
+            this.suppressedPointers=new Map();
+            call.addEventListener('data',e=>{if(e.detail.data.type==='control')this.receive(e.detail).catch(error=>this.emit('error',{message:error.message}));});
+            for (const type of ['peerleft', 'peer-detached']) call.addEventListener(type,e=>{void this.removePeer(e.detail.id).catch(error=>this.emit('error',{message:error.message}));});
+            native?.onEvent(e=>this.nativeEvent(e));
             this.timer=setInterval(()=>{
                 const now=Date.now();
                 if(this.control){if(now-this.control.lastHost>6500)this.stopControl('host-timeout');else this.sendInput({type:'ping'});}
@@ -27,24 +29,34 @@
         send(peer,payload){return this.call.sendControl(peer,{v:2,...payload});}
         request(peer){if(this.hosts.size||this.control||this.requested||this.requests.size||this.authorizing)throw new Error('请先结束当前协作或处理请求');
             const id=crypto.randomUUID();if(!this.send(peer,{action:'request',id}))throw new Error('请等待对方连接成功');this.requested={peer,id};this.emit('state');clearTimeout(this.requestTimer);
-            this.requestTimer=setTimeout(()=>{this.send(peer,{action:'stop',id});this.requested=null;this.emit('state');},60000);
+            this.requestTimer=setTimeout(()=>{
+                if(this.requested?.id!==id)return;
+                this.send(peer,{action:'stop',id});
+                this.requested=null;
+                this.emit('error',{message:'对方未确认协作请求，可以重新申请。'});
+                this.emit('state');
+            },60000);
         }
         async allow(peer=this.pending?.peer){const p=this.requests.get(peer);if(!p||this.authorizing)return;this.requests.delete(peer);this.authorizing=p;this.authorizeCancelled=false;this.emit('state');
             try{const grant=await this.native.grant(p.peer,p.name);if(!grant){this.send(p.peer,{action:'denied',id:p.id});return;}
                 if(this.authorizeCancelled||!this.call.peers.has(p.peer)){await this.native.stop(p.peer);return;}
                 const color=grant.color||['#ffac42','#bf8bff','#6cdd8b'][this.hosts.size];this.hosts.set(p.peer,{peer:p.peer,name:p.name,id:p.id,token:grant.token,color,actor:grant.actor||p.peer});
-                this.send(p.peer,{action:'granted',id:p.id,color,actor:grant.actor||p.peer});this.emit('state');
-            }catch(error){this.send(p.peer,{action:'denied',id:p.id});this.emit('error',{message:error.message});}
+                if(!this.send(p.peer,{action:'granted',id:p.id,color,actor:grant.actor||p.peer})){
+                    await this.stopHost(p.peer,'permission-not-delivered',false);
+                    throw new Error('对方连接已断开，授权已经撤销。');
+                }
+                this.emit('state');
+            }catch(error){this.send(p.peer,{action:'denied',id:p.id,reason:'grant-failed'});this.emit('error',{message:error.message});}
             finally{this.authorizing=null;this.emit('state');}
         }
-        deny(peer=this.pending?.peer){const p=this.requests.get(peer);if(p)this.send(peer,{action:'denied',id:p.id});this.requests.delete(peer);this.emit('state');}
+        deny(peer=this.pending?.peer,reason){const p=this.requests.get(peer);if(p)this.send(peer,{action:'denied',id:p.id,reason});this.requests.delete(peer);this.emit('state');}
         async receive({id:peer,name,data}){const m=data.payload;const participant=this.call.peers.get(peer);if(m?.v!==2||typeof m.action!=='string'||!participant||participant.retiring)return;
             if(m.action==='request'){
                 if(this.control||this.requested||!this.native||this.hosts.has(peer)||this.requests.has(peer)||this.authorizing?.peer===peer||this.hosts.size+this.requests.size+(this.authorizing?1:0)>=3||typeof m.id!=='string'||!/^[a-f0-9-]{36}$/.test(m.id)){this.send(peer,{action:'denied',id:m.id});return;}
                 this.requests.set(peer,{peer,name:String(name).slice(0,32),id:m.id});this.emit('state');return;
             }
-            if(m.action==='granted'&&this.requested?.id===m.id&&this.requested.peer===peer){clearTimeout(this.requestTimer);this.control={peer,id:m.id,seq:0,lastHost:Date.now(),actor:typeof m.actor==='string'?m.actor:this.call.socket?.id,color:/^#[0-9a-f]{6}$/i.test(m.color)?m.color:'#ffac42'};this.requested=null;this.emit('state');return;}
-            if(m.action==='denied'&&this.requested?.peer===peer&&this.requested.id===m.id){clearTimeout(this.requestTimer);this.requested=null;this.emit('error',{message:'对方未允许协作，请先共享整个屏幕并分别确认请求'});this.emit('state');return;}
+            if(m.action==='granted'&&this.requested?.id===m.id&&this.requested.peer===peer){clearTimeout(this.requestTimer);this.control={peer,id:m.id,seq:0,lastHost:Date.now(),actor:typeof m.actor==='string'?m.actor:this.call.socket?.id,color:/^#[0-9a-f]{6}$/i.test(m.color)?m.color:'#ffac42'};this.requested=null;this.suppressedPointers.delete(peer);this.emit('state');return;}
+            if(m.action==='denied'&&this.requested?.peer===peer&&this.requested.id===m.id){clearTimeout(this.requestTimer);this.requested=null;this.emit('error',{message:({'share-required':'请让对方共享整个屏幕后重新申请。','grant-failed':'对方的键鼠组件未就绪，请让对方查看提示后重试。'})[m.reason]||'对方未允许协作。'});this.emit('state');return;}
             if(m.action==='stop'){
                 if(this.hosts.get(peer)?.id===m.id)await this.stopHost(peer,'peer-stopped',false);
                 if(this.requests.get(peer)?.id===m.id){this.requests.delete(peer);this.emit('state');}
@@ -57,14 +69,41 @@
                 else this.send(peer,{action:'stop',id:m.id});return;
             }
             if(m.action==='pointers'&&validCursors(m.cursors)){
-                if(this.control?.peer===peer){if(this.control.actor&&!m.cursors.some(c=>c.id===this.control.actor)){await this.stopControl('permission-removed',false);}else this.control.lastHost=Date.now();}
-                this.showCursors(peer,m.cursors,m.ownerPeer);return;
+                if(!m.cursors.length){
+                    this.suppressedPointers.delete(peer);
+                    this.showCursors(peer,[]);
+                }
+                if(this.control?.peer===peer){
+                    if(this.control.actor&&!m.cursors.some(c=>c.id===this.control.actor)){
+                        await this.stopControl('permission-removed',false);
+                        return;
+                    }
+                    this.control.lastHost=Date.now();
+                }
+                if(!m.cursors.length)return;
+                if(this.suppressedPointers.has(peer)){
+                    const stoppedActor=this.suppressedPointers.get(peer);
+                    if(!stoppedActor||m.cursors.some(cursor=>cursor.id===stoppedActor))return;
+                    this.suppressedPointers.delete(peer);
+                }
+                this.showCursors(peer,m.cursors,m.ownerPeer);
+                return;
             }
             if(m.action==='busy'&&this.control?.peer===peer&&m.id===this.control.id)this.emit('busy',m);
         }
-        sendInput(input){const c=this.control;if(c)this.send(c.peer,{action:'input',id:c.id,seq:++c.seq,input});}
+        sendInput(input){
+            const c=this.control;
+            if(!c||this.send(c.peer,{action:'input',id:c.id,seq:++c.seq,input}))return;
+            if(input.type==='move'||input.type==='ping')return;
+            void this.stopControl('input-disconnected');
+            this.emit('error',{message:'控制连接已中断，请在连接恢复后重新申请。'});
+        }
         nativeEvent(m){
             if(m.type==='stopped'){
+                if(m.reason==='window-hidden'){
+                    void this.stop('window-hidden').catch(error=>this.emit('error',{message:error.message}));
+                    return;
+                }
                 const list=m.peer?[this.hosts.get(m.peer)].filter(Boolean):[...this.hosts.values()];for(const h of list){this.send(h.peer,{action:'stop',id:h.id});this.hosts.delete(h.peer);}this.emit('state');
                 if(!this.hosts.size)for(const peer of this.call.peers.keys())this.send(peer,{action:'pointers',cursors:[],ownerPeer:null});
             }else if(m.type==='cursor'&&this.hosts.size){
@@ -73,12 +112,14 @@
             }else if(['busy','blocked'].includes(m.type)){const list=m.peer?[this.hosts.get(m.peer)].filter(Boolean):[...this.hosts.values()];for(const h of list)this.send(h.peer,{action:'busy',id:h.id,reason:m.type==='blocked'?'protected':m.reason,ownerPeer:m.ownerPeer});}
         }
         async stopHost(peer,reason='revoked',notify=true){const h=this.hosts.get(peer);if(!h)return;this.hosts.delete(peer);if(notify)this.send(peer,{action:'stop',id:h.id});await this.native?.stop(peer);this.emit('state',{reason});}
-        async stopControl(reason='stopped',notify=true){const c=this.control;this.control=null;if(c){this.showCursors(c.peer,[]);if(notify)this.send(c.peer,{action:'stop',id:c.id});}this.emit('state',{reason});}
-        async removePeer(peer){this.pointerUpdates.delete(peer);if(this.hosts.has(peer))await this.stopHost(peer,'peer-left',false);this.requests.delete(peer);
+        async stopControl(reason='stopped',notify=true){const c=this.control;this.control=null;if(c){this.suppressedPointers.set(c.peer,c.actor);this.showCursors(c.peer,[]);if(notify)this.send(c.peer,{action:'stop',id:c.id});}this.emit('state',{reason});}
+        async removePeer(peer){this.showCursors(peer,[]);if(this.hosts.has(peer))await this.stopHost(peer,'peer-left',false);this.requests.delete(peer);
             if(this.authorizing?.peer===peer){this.authorizeCancelled=true;await this.native?.stop(peer);}
-            if(this.control?.peer===peer)await this.stopControl('peer-left',false);if(this.requested?.peer===peer){clearTimeout(this.requestTimer);this.requested=null;}this.emit('state');
+            if(this.control?.peer===peer)await this.stopControl('peer-left',false);if(this.requested?.peer===peer){clearTimeout(this.requestTimer);this.requested=null;}this.suppressedPointers.delete(peer);this.emit('state');
         }
-        async stop(reason='stopped',notify=true){const list=[...this.hosts.values(),...this.requests.values(),this.control,this.requested,this.authorizing].filter(Boolean);this.hosts.clear();this.requests.clear();this.control=null;this.requested=null;this.authorizeCancelled=true;clearTimeout(this.requestTimer);
+        async stop(reason='stopped',notify=true){
+            if(this.control)this.suppressedPointers.set(this.control.peer,this.control.actor);
+            const list=[...this.hosts.values(),...this.requests.values(),this.control,this.requested,this.authorizing].filter(Boolean);this.hosts.clear();this.requests.clear();this.control=null;this.requested=null;this.authorizeCancelled=true;clearTimeout(this.requestTimer);
             for(const peer of this.pointerUpdates.keys())this.showCursors(peer,[]);
             if(notify)for(const p of list)this.send(p.peer,{action:'stop',id:p.id});await this.native?.stop();this.emit('state',{reason});
         }

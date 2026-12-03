@@ -206,6 +206,10 @@ async function run() {
     await check('New track and state updates respect the paused view', "cards.get('preview-lin').watchPaused && !cards.get('preview-lin').video.srcObject");
     await evaluate("cards.get('preview-lin').watch.click()");
     await check('Resume uses the current stream and restores saved shared audio gain', "cards.get('preview-lin').video.srcObject===previewStream && mixer.entries.get('preview-lin:sound').volume===.4 && !cards.get('preview-lin').watchPaused");
+    await evaluate("remoteSession.showCursors('preview-lin',[{id:'host',name:'共享方',x:.2,y:.4,color:'#31d5e7'}])");
+    await check('The viewer renders a collaborator cursor',"remoteTiles.get('preview-lin').list.length===1");
+    await evaluate("call.emit('peer-detached',{id:'preview-lin'})");
+    await check('Detaching the sharer clears the cursor without dropping the room',"remoteTiles.get('preview-lin').list.length===0 && joined && cards.has('preview-lin')");
     await evaluate("cards.get('preview-lin').card.querySelector('.tile-action').click()");await pause(300);await shot('16-fullscreen');
     await check('Fullscreen uses the original live stream and fills the viewport',"fullscreenArea && cards.get('preview-lin').video.srcObject===previewStream && Math.abs(fullscreenArea.getBoundingClientRect().width-innerWidth)<2 && Math.abs(fullscreenArea.getBoundingClientRect().height-innerHeight)<2");
     await evaluate("document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))");await pause(300);
@@ -246,7 +250,24 @@ async function run() {
     await evaluate("$('closeTransfers').click();remoteSession.requests.set('preview-lin',{peer:'preview-lin',name:'小林'});renderRemote();layoutMedia()");
     await shot('19-collaboration-request');
     await check('Collaboration request requires explicit allow or decline',"!$('remotePanel').hidden && [...$('remoteRequests').querySelectorAll('button')].map(b=>b.textContent).join(',')==='允许,拒绝' && !remoteSession.hosts.size");
-    await evaluate("remoteSession.requests.clear();renderRemote();layoutMedia();toast('未找到保存的输出设备，已切换为系统默认设备。',true)");
+    await evaluate(`(async()=>{
+        remoteSession.requests.clear();
+        const originalSend=call.sendControl;
+        const inputs=[];
+        try{
+            call.sendControl=(peer,payload)=>{if(payload.action==='input')inputs.push(payload.input);return true;};
+            remoteSession.request('preview-lin');
+            await remoteSession.receive({id:'preview-lin', data:{payload:{v:2,action:'granted',id:remoteSession.requested.id}}});
+            const surface=remoteTiles.get('preview-lin').area;
+            const rect=surface.getBoundingClientRect();
+            const at={pointerId:19,clientX:rect.left+rect.width/2,clientY:rect.top+rect.height/2,button:0,bubbles:true};
+            for(const type of ['pointerdown','pointerup'])surface.dispatchEvent(new PointerEvent(type,at));
+            window.remotePreviewInputs=inputs;
+            await remoteSession.stopControl();
+        }finally{call.sendControl=originalSend;}
+    })()`);
+    await check('The first click after approval reaches the remote input channel',"remotePreviewInputs.filter(input=>input.type==='button').map(input=>input.action).join(',')==='down,up'");
+    await evaluate("toast('未找到保存的输出设备，已切换为系统默认设备。',true)");
     await shot('20-device-feedback');
     await evaluate("$('toast').hidden=true;clearTimeout(toastTimer)");
     await evaluate("$('closeTransfers').click();setSidebar(true);alertedPhoneCall='preview-call';startPhoneTone=async()=>{};phoneController.pending={id:'preview-call',phase:'incoming',friend:{id:'preview-lin',name:'小林'},unknown:false};renderPhone()");

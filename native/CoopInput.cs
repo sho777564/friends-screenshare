@@ -2,6 +2,7 @@
 using System;
 using System.Collections.Generic;
 using System.Drawing;
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.IO;
@@ -41,7 +42,7 @@ class CoopInput:Form {
     readonly Arbitration arbiter=new Arbitration();
     readonly HashSet<int> keys=new HashSet<int>(),buttons=new HashSet<int>(),physicalKeys=new HashSet<int>(),physicalButtons=new HashSet<int>();
     Hook mh,kh;IntPtr mouseHook,keyHook,remoteFocus=IntPtr.Zero;
-    POINT local,remote,systemPoint;Rectangle desktop;bool active=false,ending=false,focusPending=false,readerStarted=false;long pulse,focusAt;
+    POINT local,remote,systemPoint;Rectangle desktop;bool active=false,ending=false,exiting=false,focusPending=false,readerStarted=false;long pulse,focusAt;
     string localName="Local",remoteName="Remote";System.Windows.Forms.Timer timer;
     static long Now(){return (long)(System.Diagnostics.Stopwatch.GetTimestamp()*1000.0/System.Diagnostics.Stopwatch.Frequency);}
     static double Num(Dictionary<string,object> m,string k){return Convert.ToDouble(m[k]);}
@@ -56,19 +57,33 @@ class CoopInput:Form {
     static void ConfigureTransport(){commands=new StreamReader(Console.OpenStandardInput(),new UTF8Encoding(false,true),false,4096);events=new StreamWriter(Console.OpenStandardOutput(),new UTF8Encoding(false),4096){AutoFlush=true};}
     protected override bool ShowWithoutActivation{get{return true;}}
     protected override CreateParams CreateParams{get{var p=base.CreateParams;p.ExStyle|=0x80000|0x20|0x80|0x08000000;return p;}}
-    public CoopInput(){
+    public CoopInput(int parentId=0){
         FormBorderStyle=FormBorderStyle.None;BackColor=Color.Magenta;TransparencyKey=Color.Magenta;TopMost=true;ShowInTaskbar=false;DoubleBuffered=true;
         Bounds=new Rectangle(0,0,1,1);if(!testing)GetCursorPos(out local);remote=local;systemPoint=local;
         mh=MouseHook;kh=KeyboardHook;
         timer=new System.Windows.Forms.Timer();timer.Interval=40;timer.Tick+=(s,e)=>{
-            if(!active)return;if(Now()-pulse>5000){Stop("heartbeat-timeout");return;}
-            if(!testing)physicalKeys.RemoveWhere(vk=>(GetAsyncKeyState(vk)&0x8000)==0);
+            if(!active)return;if(Now()-pulse>5000){Shutdown("heartbeat-timeout");return;}
+            if(!testing){
+                physicalKeys.RemoveWhere(vk=>(GetAsyncKeyState(vk)&0x8000)==0);
+                physicalButtons.RemoveWhere(message=>(GetAsyncKeyState(message==0x201?1:message==0x204?2:4)&0x8000)==0);
+            }
             if(focusPending&&Now()>focusAt){remoteFocus=GetForegroundWindow();focusPending=false;}
             if(!testing){Invalidate();Emit(new {type="cursor",x=Clamp((local.x-desktop.X)/(double)Math.Max(1,desktop.Width-1)),y=Clamp((local.y-desktop.Y)/(double)Math.Max(1,desktop.Height-1)),owner=arbiter.Allowed(Now(),true)?"available":"local"});}
         };timer.Start();
         if(!testing)Microsoft.Win32.SystemEvents.SessionSwitch+=SessionChanged;
-        Shown+=(s,e)=>{if(readerStarted)return;readerStarted=true;Hide();Emit(new {type="ready",protocol=4,encoding="utf-8",version="2.4.0",dryRun=testing});var reader=new Thread(ReadLoop);reader.IsBackground=true;reader.Start();};
-        FormClosing+=(s,e)=>{if(!testing)Microsoft.Win32.SystemEvents.SessionSwitch-=SessionChanged;Release();if(mouseHook!=IntPtr.Zero)UnhookWindowsHookEx(mouseHook);if(keyHook!=IntPtr.Zero)UnhookWindowsHookEx(keyHook);};
+        Shown+=(s,e)=>{if(readerStarted)return;readerStarted=true;Hide();Emit(new {type="ready",protocol=4,encoding="utf-8",version="2.4.0",dryRun=testing});var reader=new Thread(ReadLoop);reader.IsBackground=true;reader.Start();if(parentId>0)WatchParent(parentId);};
+        FormClosing+=(s,e)=>{timer.Stop();if(!testing)Microsoft.Win32.SystemEvents.SessionSwitch-=SessionChanged;ClearControls();};
+    }
+    void WatchParent(int parentId){
+        var watcher=new Thread(()=>{
+            string reason="parent-exit";
+            try{using(var parent=Process.GetProcessById(parentId))parent.WaitForExit();}
+            catch(ArgumentException){}
+            catch(InvalidOperationException){}
+            catch(System.ComponentModel.Win32Exception){reason="parent-watch-failed";}
+            try{BeginInvoke((Action)(()=>Shutdown(reason)));}catch(InvalidOperationException){}
+        });
+        watcher.IsBackground=true;watcher.Start();
     }
     void SessionChanged(object sender,Microsoft.Win32.SessionSwitchEventArgs e){if(e.Reason==Microsoft.Win32.SessionSwitchReason.SessionLock||e.Reason==Microsoft.Win32.SessionSwitchReason.SessionLogoff){try{BeginInvoke((Action)(()=>Stop("session-locked")));}catch{}}}
     static double Clamp(double n){return Math.Max(0,Math.Min(1,n));}
@@ -82,13 +97,14 @@ class CoopInput:Form {
         }}catch(DecoderFallbackException){endReason="invalid-utf8";Emit(new {type="transport-error",reason=endReason});}
         catch(IOException){endReason="pipe-read-failed";Emit(new {type="transport-error",reason=endReason});}
         catch{endReason="reader-failed";Emit(new {type="transport-error",reason=endReason});}
-        try{BeginInvoke((Action)(()=>{try{Stop(endReason);}finally{Close();}}));}catch{}
+        try{BeginInvoke((Action)(()=>Shutdown(endReason)));}catch(InvalidOperationException){}
     }
-    void Command(Dictionary<string,object> m){string type=Field(m,"type"),request=m.ContainsKey("request")?Field(m,"request"):null;
+    void Command(Dictionary<string,object> m){if(exiting)return;string type=Field(m,"type"),request=m.ContainsKey("request")?Field(m,"request"):null;
         if(type=="probe"&&testing){var names=new List<string>();var colors=new List<string>();foreach(var c in collaborators){names.Add(c.name);colors.Add(ColorTranslator.ToHtml(c.color));}Emit(new {type="probe",value=m.ContainsKey("value")?m["value"]:null,active=active,heldKeys=keys.Count,heldButtons=buttons.Count,inputEvents=testInputs.Count,pointerCount=collaborators.Count,names=names,colors=colors});return;}
+        if(type=="shutdown"){Shutdown("revoked");return;}
         if(type=="grant"){
-            Release();collaborators.Clear();desktop=new Rectangle((int)Num(m,"left"),(int)Num(m,"top"),(int)Num(m,"width"),(int)Num(m,"height"));if(desktop.Width<1||desktop.Height<1)return;
-            Bounds=desktop;if(!testing)GetCursorPos(out local);systemPoint=local;physicalKeys.Clear();physicalButtons.Clear();remote=new POINT(desktop.Left+desktop.Width/2,desktop.Top+desktop.Height/2);localName=Field(m,"local");remoteName=Field(m,"remote");
+            Release();collaborators.Clear();desktop=new Rectangle((int)Num(m,"left"),(int)Num(m,"top"),(int)Num(m,"width"),(int)Num(m,"height"));if(desktop.Width<1||desktop.Height<1){Stop("invalid-bounds",request);return;}
+            Bounds=desktop;if(!testing)GetCursorPos(out local);systemPoint=local;physicalKeys.Clear();physicalButtons.Clear();arbiter.LocalMouse=arbiter.LocalKeys=-99999;remote=new POINT(desktop.Left+desktop.Width/2,desktop.Top+desktop.Height/2);localName=Field(m,"local");remoteName=Field(m,"remote");
             if(testing){pulse=Now();active=true;Emit(new {type="granted",request=request,dryRun=true,local=localName,remote=remoteName});return;}
             if(mouseHook==IntPtr.Zero)mouseHook=SetWindowsHookEx(14,mh,GetModuleHandle(null),0);
             if(keyHook==IntPtr.Zero)keyHook=SetWindowsHookEx(13,kh,GetModuleHandle(null),0);
@@ -122,7 +138,22 @@ class CoopInput:Form {
             keys.Add(vk);Key(vk,true);
         }
     }
-    void Stop(string reason,string request=null){if(ending)return;ending=true;Release();collaborators.Clear();active=false;Hide();if(mouseHook!=IntPtr.Zero){UnhookWindowsHookEx(mouseHook);mouseHook=IntPtr.Zero;}if(keyHook!=IntPtr.Zero){UnhookWindowsHookEx(keyHook);keyHook=IntPtr.Zero;}Emit(new {type="stopped",reason=reason,request=request});ending=false;}
+    void Shutdown(string reason){if(exiting)return;exiting=true;try{Stop(reason);}finally{Close();}}
+    void Stop(string reason,string request=null){
+        if(ending)return;
+        ending=true;
+        try{Hide();ClearControls();Emit(new {type="stopped",reason=reason,request=request});}
+        finally{ending=false;}
+    }
+    void ClearControls(){
+        bool dragging=buttons.Count>0;
+        active=false;
+        Release();
+        if(dragging&&!testing)MovePointer(local);
+        collaborators.Clear();
+        if(mouseHook!=IntPtr.Zero){UnhookWindowsHookEx(mouseHook);mouseHook=IntPtr.Zero;}
+        if(keyHook!=IntPtr.Zero){UnhookWindowsHookEx(keyHook);keyHook=IntPtr.Zero;}
+    }
     void Release(){focusPending=false;foreach(int vk in keys)Key(vk,false);keys.Clear();foreach(int b in buttons)MouseButton(b,false);buttons.Clear();remoteFocus=IntPtr.Zero;}
     IntPtr MouseHook(int code,IntPtr msg,IntPtr data){if(code>=0&&active){var m=(MOUSEHOOK)Marshal.PtrToStructure(data,typeof(MOUSEHOOK));if((m.flags&1)!=0)systemPoint=m.pt;else{
         int kind=(int)msg;bool takingOver=buttons.Count>0;
@@ -133,7 +164,7 @@ class CoopInput:Form {
             if(kind==0x201)MouseButton(0,true);else if(kind==0x202)MouseButton(0,false);else if(kind==0x204)MouseButton(2,true);else if(kind==0x205)MouseButton(2,false);else if(kind==0x207)MouseButton(1,true);else if(kind==0x208)MouseButton(1,false);else if(kind==0x20a)Mouse(0x800,unchecked((uint)(short)(m.mouseData>>16)));
             Emit(new {type="busy",reason="local-takeover"});return new IntPtr(1);
         }
-        local=m.pt;systemPoint=m.pt;if(kind!=0x200){arbiter.LocalMouse=Now();Release();}
+        local=m.pt;systemPoint=m.pt;if(kind==0x201||kind==0x204||kind==0x207||kind==0x20a){arbiter.LocalMouse=Now();Release();}
     }}return CallNextHookEx(mouseHook,code,msg,data);}
     IntPtr KeyboardHook(int code,IntPtr msg,IntPtr data){if(code>=0&&active){var k=(KEYHOOK)Marshal.PtrToStructure(data,typeof(KEYHOOK));if((k.flags&0x10)==0){if((int)msg==0x100||(int)msg==0x104){physicalKeys.Add((int)k.vk);arbiter.LocalKeys=Now();IntPtr previousFocus=remoteFocus;Release();if(previousFocus!=IntPtr.Zero&&previousFocus==GetForegroundWindow())remoteFocus=previousFocus;}else if((int)msg==0x101||(int)msg==0x105)physicalKeys.Remove((int)k.vk);}}return CallNextHookEx(keyHook,code,msg,data);}
     static void MovePointer(POINT p){if(testing){testInputs.Add("move");return;}int x=GetSystemMetrics(76),y=GetSystemMetrics(77),w=GetSystemMetrics(78),h=GetSystemMetrics(79);Mouse(0x8000|0x4000|1,0,(int)Math.Round((p.x-x)*65535.0/Math.Max(1,w-1)),(int)Math.Round((p.y-y)*65535.0/Math.Max(1,h-1)));}
@@ -154,7 +185,11 @@ class CoopInput:Form {
             using(var f=new CoopInput()){f.keys.Add(65);f.keys.Add(162);f.buttons.Add(0);f.buttons.Add(2);f.Release();if(f.keys.Count!=0||f.buttons.Count!=0||testInputs.Count!=4||!testInputs.Contains("key:65:False")||!testInputs.Contains("key:162:False")||!testInputs.Contains("mouse:4")||!testInputs.Contains("mouse:16"))Environment.Exit(5);}
             Emit(new {passed=true,scope="Arbitration and key/button release through a dry-run input sink; no hooks or OS input injection",releaseEvents=testInputs.Count,inputSize=Marshal.SizeOf(typeof(INPUT))});return;
         }
-        if(args.Length==1&&args[0]=="--ipc-test")testing=true;
-        try{SetProcessDpiAwarenessContext(new IntPtr(-4));}catch{}Application.EnableVisualStyles();Application.Run(new CoopInput());
+        int parentId=0;
+        for(int i=0;i<args.Length;i++){
+            if(args[i]=="--ipc-test")testing=true;
+            else if(args[i]=="--parent-pid"&&i+1<args.Length)int.TryParse(args[++i],out parentId);
+        }
+        try{SetProcessDpiAwarenessContext(new IntPtr(-4));}catch{}Application.EnableVisualStyles();Application.Run(new CoopInput(parentId));
     }
 }

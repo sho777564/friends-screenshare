@@ -388,8 +388,12 @@ for(const id of ['mic','miniMic'])$(id).onclick=()=>run(toggleMic,'microphone');
 function toggleDeafen(){if(!joined)return;deafened=!deafened;applyMute();}
 for(const id of ['deafen','miniDeafen'])$(id).onclick=toggleDeafen;
 async function stopShare(reason = 'stopped') {
-    await native?.remote?.shareEnded();
-    if (typeof remoteSession !== 'undefined') await remoteSession.stop('share-stopped');
+    // Clear viewer overlays and revoke host permission even if native cleanup reports an error.
+    const stopRemote = await Promise.allSettled([
+        native?.remote?.shareEnded(),
+        typeof remoteSession !== 'undefined' ? remoteSession.stop('share-stopped') : null,
+    ]);
+    for(const result of stopRemote)if(result.status==='rejected')diagnostic('remote','error',result.reason);
     const old = display;
     display = null;
     currentSource = null;

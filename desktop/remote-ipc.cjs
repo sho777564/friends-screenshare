@@ -1,14 +1,15 @@
 'use strict';
 const path=require('node:path'),{spawn}=require('node:child_process');
 const {RemoteGate,InputArbiter}=require('./remote-gate.cjs');
-module.exports=function remoteIpc({ipcMain,guarded,dialog,screen,app,globalShortcut,window,audioHotkeys,spawnProcess=spawn}){
+module.exports=function remoteIpc({ipcMain,guarded,dialog,screen,app,globalShortcut,window,audioHotkeys,recordDiagnostic=()=>{},spawnProcess=spawn}){
     const gate=new RemoteGate(),arbiter=new InputArbiter(),peerEpoch=new Map();
     const closingHelpers=new Set();
     let child=null,readyPromise=null,helperActive=false,buffer='',pending=null,grantBusy=false,serial=0,hotkeyRegistered=false,pointersDirty=false;
     const hotkey='Control+Alt+Shift+F12';
+    const record=(event,reason)=>{void recordDiagnostic({area:'remote',event,reason});};
     const notify=data=>{const w=window();try{if(w&&!w.isDestroyed()&&!w.webContents.isDestroyed())w.webContents.send('remote:event',data);}catch{}};
     const write=data=>{if(!child?.stdin.writable||child.stdin.destroyed||child.stdin.writableEnded)return false;try{child.stdin.write(JSON.stringify(data)+'\n','utf8');return true;}catch{return false;}};
-    const reasonText=reason=>({'parent-exit':'键鼠组件的输入管道已关闭，请重启同屏','invalid-message':'键鼠消息无法解析，协作已撤销','invalid-utf8':'键鼠消息编码错误，请完整更新','pipe-read-failed':'键鼠组件通信失败','hook-failed':'Windows 未能开启键鼠监听','cursor-overlay-unsupported':'Windows 未能开启协作指针窗口'}[reason]||('协作已停止：'+reason));
+    const reasonText=reason=>({'parent-exit':'键鼠组件已退出，授权已撤销，请重新申请','invalid-message':'键鼠消息无法解析，协作已撤销','invalid-utf8':'键鼠消息编码错误，请完整更新','pipe-read-failed':'键鼠组件通信失败','hook-failed':'Windows 未能开启键鼠监听','cursor-overlay-unsupported':'Windows 未能开启协作指针窗口'}[reason]||('协作已停止：'+reason));
     function unregister(){if(hotkeyRegistered)globalShortcut.unregister(hotkey);hotkeyRegistered=false;}
     function participants(){return [...gate.entries.values()].map(a=>({id:a.peer,name:a.name,color:a.color,x:a.x,y:a.y}));}
     function syncPointers(){if(helperActive){write({type:'cursors',participants:participants()});pointersDirty=false;}}
@@ -35,7 +36,7 @@ module.exports=function remoteIpc({ipcMain,guarded,dialog,screen,app,globalShort
         });
         closingHelpers.add(closed);
         void closed.then(()=>closingHelpers.delete(closed));
-        proc.stdin.end('{"type":"stop"}\n','utf8');
+        if(!proc.stdin.destroyed&&!proc.stdin.writableEnded)proc.stdin.end('{"type":"shutdown"}\n','utf8');
         return closed;
     }
     function revoke(reason='revoked',peer=null){
@@ -46,18 +47,23 @@ module.exports=function remoteIpc({ipcMain,guarded,dialog,screen,app,globalShort
         unregister();
         closeHelper();
     }
-    function failed(reason){helperActive=false;revoke(reason);}
+    function failed(reason){record('error',reason);helperActive=false;revoke(reason);}
     async function start(){if(child&&readyPromise)return readyPromise;
         const exe=path.join(__dirname,'../native/CoopInputHost.exe');buffer='';
         readyPromise=new Promise((resolve,reject)=>{
-            let ready=false;const proc=child=spawnProcess(exe,[],{windowsHide:true,stdio:['pipe','pipe','pipe']});
-            const timer=setTimeout(()=>{proc.kill();reject(new Error('键鼠组件启动超时'));},8000);
+            let ready=false;
+            const proc=child=spawnProcess(exe,['--parent-pid',String(process.pid)],{windowsHide:true,stdio:['pipe','pipe','pipe']});
+            record('start');
+            const timer=setTimeout(()=>{
+                reject(new Error('键鼠组件启动超时'));
+                if(child===proc)failed('helper-start-timeout');
+            },8000);
             proc.stderr.resume();proc.stdin.on('error',()=>{if(child===proc)failed('helper-pipe');});
-            proc.on('error',error=>{clearTimeout(timer);if(child===proc){child=null;readyPromise=null;}reject(error);});
+            proc.on('error',error=>{clearTimeout(timer);if(child===proc){child=null;readyPromise=null;record('error','helper-spawn');}reject(error);});
             proc.on('exit',()=>{clearTimeout(timer);if(child===proc){child=null;readyPromise=null;failed('helper-exit');}if(!ready)reject(new Error('键鼠组件无法启动'));});
             proc.stdout.setEncoding('utf8');proc.stdout.on('data',chunk=>{if(child!==proc)return;buffer+=chunk;if(buffer.length>65536){buffer='';failed('invalid-helper');return;}let n;
-                while((n=buffer.indexOf('\n'))>=0){const line=buffer.slice(0,n);buffer=buffer.slice(n+1);let event;try{event=JSON.parse(line);}catch{continue;}
-                    if(event.type==='ready'){clearTimeout(timer);if(event.protocol!==4||event.encoding!=='utf-8'){proc.kill();reject(new Error('键鼠组件版本不匹配，请完整更新到 2.4'));continue;}ready=true;resolve();}
+                while(child===proc&&(n=buffer.indexOf('\n'))>=0){const line=buffer.slice(0,n);buffer=buffer.slice(n+1);let event;try{event=JSON.parse(line);}catch{continue;}
+                    if(event.type==='ready'){clearTimeout(timer);if(event.protocol!==4||event.encoding!=='utf-8'){reject(new Error('键鼠组件版本不匹配，请完整更新同屏'));failed('helper-version');continue;}ready=true;record('ready');resolve();}
                     else if(event.type==='granted'){if(pending?.id===event.request){helperActive=true;pending.resolve();pending=null;}}
                     else if(event.type==='stopped'){if(event.request&&pending&&event.request!==pending.id)continue;failed(event.reason);}
                     else if(['protocol-error','transport-error'].includes(event.type))failed(event.reason==='invalid-json'?'invalid-message':event.reason);
@@ -82,8 +88,8 @@ module.exports=function remoteIpc({ipcMain,guarded,dialog,screen,app,globalShort
             if(!valid())throw new Error('请求已失效');
             if(!hotkeyRegistered){if(!globalShortcut.register(hotkey,()=>revoke('hotkey')))throw new Error('紧急停止热键被其他程序占用');hotkeyRegistered=true;}
             token=gate.grant(peer,name);
-            if(!helperActive){await new Promise((resolve,reject)=>{const id='grant:'+attempt+':'+epoch;const timer=setTimeout(()=>{pending=null;reject(new Error('键鼠组件没有确认就绪'));},5000);pending={id,resolve:()=>{clearTimeout(timer);resolve();},reject:error=>{clearTimeout(timer);reject(error);}};if(!write({type:'grant',request:id,...share.bounds,local:'我',remote:name.slice(0,32)})){pending=null;clearTimeout(timer);reject(new Error('键鼠通信管道不可用'));}});}
-            if(!valid()||!gate.entries.has(token))throw new Error('协作已撤销');syncPointers();const a=gate.entries.get(token);return {token,expires:a.until,color:a.color,actor:peer};
+            if(!helperActive){await new Promise((resolve,reject)=>{const id='grant:'+attempt+':'+epoch;const timer=setTimeout(()=>{pending=null;record('error','grant-timeout');reject(new Error('键鼠组件没有确认就绪'));},5000);pending={id,resolve:()=>{clearTimeout(timer);resolve();},reject:error=>{clearTimeout(timer);reject(error);}};if(!write({type:'grant',request:id,...share.bounds,local:'我',remote:name.slice(0,32)})){pending=null;clearTimeout(timer);reject(new Error('键鼠通信管道不可用'));}});}
+            if(!valid()||!gate.entries.has(token))throw new Error('协作已撤销');record('state','grant-ready');syncPointers();const a=gate.entries.get(token);return {token,expires:a.until,color:a.color,actor:peer};
         }catch(error){if(token)revoke('grant-failed',peer);throw error;}
         finally{grantBusy=false;if(!gate.entries.size){unregister();closeHelper();}}
     }));
@@ -98,6 +104,7 @@ module.exports=function remoteIpc({ipcMain,guarded,dialog,screen,app,globalShort
     const pulse=setInterval(()=>{for(const a of gate.expired())revoke('expired',a.peer);if(gate.entries.size&&helperActive)write({type:'ping'});},1000);pulse.unref?.();
     const cursors=setInterval(()=>{if(pointersDirty)syncPointers();},40);cursors.unref?.();
     function stopAll(reason){
+        if(child||gate.entries.size||grantBusy)record('stop',reason);
         revoke(reason);
         return waitForHelpers();
     }
