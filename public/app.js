@@ -687,7 +687,16 @@ call.addEventListener('compatibility', event => {
     refreshPeerVolumes(event.detail.id);
     if (typeof refreshRoomContactNames === 'function') refreshRoomContactNames();
 });
-call.addEventListener('track',event=>{const {id,kind,stream}=event.detail,item=peerCard(event.detail);if(kind==='screen'){item.stream=stream;renderWatch(id,item);}else run(async()=>{await mixer.attach(id+':'+kind,stream);refreshPeerVolumes(id);});});
+call.addEventListener('track',event=>{
+    const {id,kind,stream}=event.detail;
+    const peer=call.peers.get(id);
+    if(!peer)return;
+    const item=peerCard(event.detail);
+    if(kind==='screen'){item.stream=stream;renderWatch(id,item);}
+    else run(async()=>{
+        if(await mixer.attach(id+':'+kind,stream,{isCurrent:()=>call.peers.get(id)===peer}))refreshPeerVolumes(id);
+    });
+});
 call.addEventListener('peerleft',event=>{const id=event.detail.id;if(miniPeer===id)run(async()=>{await native.mini(false);restoreMiniView();});peerVolumes.forget(id);volumeWidgets.delete(id);});
 call.addEventListener('peerleft',event=>{const id=event.detail.id;if(fullscreenArea&&cards.get(id)?.card.contains(fullscreenArea))run(exitFullscreen);cards.get(id)?.card.remove();cards.delete(id);peerState.delete(id);mixer.remove(id+':voice');mixer.remove(id+':sound');$('emptyPeer').hidden=!!cards.size;renderMembers();});
 call.addEventListener('dataready', ({ detail: { id } }) => {

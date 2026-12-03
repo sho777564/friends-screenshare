@@ -10,6 +10,9 @@
     const SIGNAL = 'https://p2p.mirotalk.com';
     const KINDS = ['voice', 'sound', 'screen'];
     const MAX_PARTICIPANTS=4;
+    const stableIdentity = value => typeof value === 'string' &&
+        /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value) ? value.toLowerCase() : null;
+    const signaledIdentity = info => stableIdentity(info?.extras?.friends_room_identity) || stableIdentity(info?.peer_uuid);
     const VOICE_BITRATE = 64_000;
     const SOUND_BITRATE = 256_000;
     const MIN_VIDEO_BITRATE = 50_000;
@@ -232,8 +235,9 @@
             this.socketFactory = options.socketFactory || window.io;
             this.quality = { ...defaults, ...options.quality };
             this.name = options.name || '同学';
-            this.uuid = /^[0-9a-f-]{36}$/i.test(options.identity || '') ? options.identity : crypto.randomUUID();
+            this.uuid = stableIdentity(options.identity) || crypto.randomUUID();
             this.peers = new Map();
+            this.peerSequence = 0;
             this.tracks = { voice: null, sound: null, screen: null };
             this.streams = { voice: null, sound: null, screen: null };
             this.previous = new Map();
@@ -271,7 +275,7 @@
                 this.log('信令已连接，正在加入房间…');
                 socket.emit('join', {
                     channel: room, channel_password: '', peer_uuid: this.uuid, peer_name: this.name,
-                    peer_avatar: '', peer_info: { friends_client: '2.5.0' }, peer_video: false, peer_audio: true,
+                    peer_avatar: '', peer_info: { friends_client: '2.5.0', extras: { friends_room_identity: this.uuid } }, peer_video: false, peer_audio: true,
                     peer_video_status: false, peer_audio_status: !!this.tracks.voice?.enabled,
                     peer_screen_status: !!this.tracks.screen, peer_hand_status: false,
                     peer_rec_status: false, peer_privacy_status: false, userAgent: navigator.userAgent,
@@ -311,12 +315,20 @@
         fail(error) { console.error(error); this.emit('error', { message: error.message || String(error), error }); }
         async addPeer(config) {
             const id = config.peer_id;
-            const identity = config.peers?.[id]?.peer_uuid;
+            const identity = signaledIdentity(config.peers?.[id]);
             const current = this.peers.get(id);
-            if (current && !current.retiring) return;
-            if(config.should_create_offer&&Object.keys(config.peers||{}).length>MAX_PARTICIPANTS){this.emit('warning',{message:'房间已满，最多 4 人（包含自己），请使用其他房间'});if(!this.peers.size)this.leave();return;}
+            if (identity === this.uuid || current && !current.retiring) return;
+            if (config.should_create_offer) {
+                const members = new Set(Object.entries(config.peers || {}).map(([key, info]) =>
+                    (key === this.socket?.id ? this.uuid : signaledIdentity(info) || this.peers.get(key)?.identity) || 'socket:' + key));
+                if (members.size > MAX_PARTICIPANTS) {
+                    this.emit('warning', {message:'房间已满，最多 4 人（包含自己），请使用其他房间'});
+                    if (!this.peers.size) this.leave();
+                    return;
+                }
+            }
             for (const old of this.peers.values()) {
-                if (old.retiring && (old.id === id || (old.identity && old.identity === identity))) this.removePeer(old.id);
+                if (old === current || identity && old.identity === identity) this.removePeer(old.id);
             }
             if (this.peers.size >= MAX_PARTICIPANTS-1) {
                 const retired = [...this.peers.values()].find(peer => peer.retiring);
@@ -326,12 +338,11 @@
             const allIce=config.iceServers||[];
             const pc = new RTCPeerConnection({ iceServers: directIceServers(allIce), bundlePolicy: 'max-bundle',iceTransportPolicy:this.iceTransportPolicy });
             const p = {
-                id, pc, name: config.peers?.[id]?.peer_name || '同学',
+                id, pc, identity, sequence: ++this.peerSequence, name: config.peers?.[id]?.peer_name || '同学',
                 polite: !config.should_create_offer, makingOffer: false, ignoreOffer: false,
                 settingAnswer: false, ice: [], incoming: {}, tx: {}, queue: Promise.resolve(),allIce,wantsIceRestart:false,
                 videoBudget: new VideoBudget(), recoveryAttempts: 0,
             };
-            if (/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(identity || '')) p.identity = identity;
             this.peers.set(id, p);
             for(const other of this.peers.values())if(other!==p)this.applySenderQuality(other).catch(error=>this.fail(error));
             this.emit('peer', { id, name: p.name });
@@ -339,6 +350,7 @@
                 if (event.candidate && this.canSignal(p)) this.socket.emit('relayICE', { peer_id: id, ice_candidate: event.candidate.toJSON() });
             };
             pc.ontrack = event => {
+                if (this.peers.get(id) !== p) return;
                 const kind = KINDS.find(key => p.tx[key] === event.transceiver) || KINDS[Number(event.transceiver.mid)];
                 if (!kind) return;
                 const stream = new MediaStream([event.track]);
@@ -568,6 +580,7 @@
             }
         }
         attachData(p, channel) {
+            if (this.peers.get(p.id) !== p) { channel.close(); return; }
             if(/^friends-file-v1:[a-f0-9-]{36}$/.test(channel.label)){this.emit('filechannel',{id:p.id,name:p.name,channel});return;}
             if (channel.label === 'friends-chat-image-v1') {
                 this.emit('imagechannel', { id: p.id, name: p.name, channel });
@@ -576,6 +589,7 @@
             if (channel.label !== 'friends-chat') return;
             p.channel = channel;
             channel.onopen = () => {
+                if (this.peers.get(p.id) !== p) return;
                 channel.send(JSON.stringify({
                     type: 'hello', version: '2.5.0', identity: this.uuid,
                     screenFeedback: 1, participants: MAX_PARTICIPANTS, control: 2, chatImage: 1, friendRequests: 1,
@@ -583,7 +597,7 @@
                 this.emit('dataready', { id: p.id });
             };
             channel.onmessage = event => {
-                if (typeof event.data !== 'string' || event.data.length > 10000) return;
+                if (this.peers.get(p.id) !== p || typeof event.data !== 'string' || event.data.length > 10000) return;
                 let data;
                 try { data = JSON.parse(event.data); } catch { return; }
                 if (!data) return;
@@ -593,7 +607,9 @@
                     p.controlProtocol = data.control;
                     p.chatImage = data.chatImage === 1;
                     p.friendRequests = data.friendRequests === 1;
-                    if (/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(data.identity || '')) p.identity = data.identity;
+                    // Older clients provide their room identity only over the data channel.
+                    p.identity ||= stableIdentity(data.identity);
+                    if (p.identity && !this.keepLatestPeer(p)) return;
                     this.emit('compatibility', { id: p.id, version: data.version, control: data.control });
                 } else if (data.type === 'screen-feedback' && Number.isFinite(data.fps) && data.fps >= 0 && data.fps <= 240
                     && Number.isFinite(data.height) && data.height > 0 && data.height <= 16384) {
@@ -611,6 +627,14 @@
                     this.emit('data', { id: p.id, name: p.name, data });
                 }
             };
+        }
+        keepLatestPeer(p) {
+            const matching = [...this.peers.values()].filter(peer => peer.identity === p.identity);
+            const newest = matching.reduce((latest, peer) => peer.sequence > latest.sequence ? peer : latest, p);
+            for (const peer of matching) {
+                if (p.identity === this.uuid || peer !== newest) this.removePeer(peer.id);
+            }
+            return this.peers.get(p.id) === p;
         }
         sendData(data) {
             const value=JSON.stringify(data);if(value.length>10000)throw new Error('消息过长');

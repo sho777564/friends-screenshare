@@ -63,6 +63,17 @@ async function run() {
     await shot('01-idle');
     await check('Waiting UI removes duplicate room, invitation and chat text',
         "!$('roomLabel') && !$('networkSummary') && $('emptyPeer').textContent.trim()==='复制邀请链接' && !$('messages').textContent.trim()");
+    await evaluate(`(async()=>{
+        const uuid=crypto.randomUUID();
+        const add=id=>call.addPeer({peer_id:id,peers:{[id]:{peer_name:'小林',extras:{friends_room_identity:uuid}}},should_create_offer:false});
+        joined=true;syncControls();
+        await add('preview-old-socket');
+        await add('preview-new-socket');
+        call.retirePeer('preview-old-socket');
+    })()`);
+    await check('A returning member keeps one tile and one row in each member list',
+        "cards.size===1 && cards.has('preview-new-socket') && $('memberCount').textContent==='2' && $('members').children.length===2 && $('channelMembers').children.length===2");
+    await evaluate("call.removePeer('preview-new-socket');joined=false;syncControls()");
     await check('Idle primary action and invitation are visible',"!$('joinOpen').hidden && $('emptyInvite').getBoundingClientRect().height>0");
     await check('Icon-only call dock retains accessible button names', "['mic','deafen','share','shareSound','leave'].every(id=>$(id).getAttribute('aria-label')) && !document.querySelector('.control-item > span, .controls-labels, #phoneStatus, .header-subtitle, .tips-line')");
     await evaluate("$('lobbyVideo').click()");

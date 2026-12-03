@@ -54,8 +54,10 @@
     class OutputMixer {
         constructor(){this.context=null;this.entries=new Map();this.levels=new Map();this.deafened=false;this.master=1;}
         async ready(){if(!this.context)this.context=new AudioContext({sampleRate:48000,latencyHint:'interactive'});if(this.context.state==='suspended')await this.context.resume();return this.context;}
-        async attach(key,stream,{volume=100}={}){
-            const context=await this.ready();this.remove(key);
+        async attach(key,stream,{volume=100,isCurrent}={}){
+            const context=await this.ready();
+            if(isCurrent&&!isCurrent())return null;
+            this.remove(key);
             // The HTML element primes Chromium's WebRTC receiver, but playback is
             // exclusively through this per-track WebAudio path (no double sound).
             const audio=document.createElement('audio');audio.autoplay=true;audio.volume=0;audio.srcObject=stream;audio.hidden=true;document.body.append(audio);

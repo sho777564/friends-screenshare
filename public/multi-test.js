@@ -182,14 +182,14 @@ async function run(){const clients=[],managers=[],remotes=[],tracks=[],timers=[]
    ids[1] = 'b-reconnected';
    friend.socket.id = ids[1];
    friend.removePeer(ids[0]);
-   const peers = Object.fromEntries(ids.slice(0, 3).map((id, i) => [id, {
-     peer_name: names[i], peer_uuid: clients[i].uuid,
-   }]));
+   // The old client has no identity in signaling; the WebRTC hello resolves the overlap.
+   const peers = Object.fromEntries(ids.slice(0, 3).map((id, i) => [id, {peer_name:names[i]}]));
    await friend.addPeer({ peer_id: ids[0], peers, should_create_offer: false });
    await host.addPeer({ peer_id: ids[1], peers, should_create_offer: true });
    host.signal('connected');
    const replacement = host.peers.get(ids[1]);
-   await until(() => replacement?.pc.connectionState === 'connected' && replacement.channel?.readyState === 'open', 'replacement after signaling reconnect');
+   await until(() => replacement?.pc.connectionState === 'connected' && replacement.channel?.readyState === 'open'
+     && !host.peers.has(oldId), 'replacement after signaling reconnect and legacy hello');
    await until(async () => [...(await replacement.pc.getStats()).values()].filter(r => r.type === 'inbound-rtp' && r.bytesReceived > 0).length === 3, 'all media restored');
    check('Rejoining with a different signaling ID restores all tracks and leaves the other member connected',
      !host.peers.has(oldId) && replacement.identity === friend.uuid && host.peers.get(ids[2]) === unaffected
