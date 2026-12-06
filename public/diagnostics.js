@@ -15,7 +15,8 @@
     const modes = new Set(['manual', 'invite', 'contact-call', 'saved-device', 'default-device']);
     const states = new Set(['idle', 'incoming', 'outgoing', 'connecting', 'joining', 'waiting', 'connected', 'completed',
         'new', 'disconnected', 'failed', 'closed', 'recovering', 'route-probe', 'crashed', 'killed', 'oom', 'launch-failed',
-        'abnormal-exit', 'integrity-failure', 'clean-exit']);
+        'abnormal-exit', 'integrity-failure', 'clean-exit',
+        'voice-route-checking', 'voice-route-active', 'voice-route-unchanged', 'voice-route-returned']);
     const signalCauses = new Set(['ping timeout', 'transport close', 'transport error', 'io server disconnect', 'io client disconnect', 'parse error']);
     const errorNames = new Set(['Error', 'TypeError', 'RangeError', 'ReferenceError', 'SyntaxError', 'AbortError',
         'NotFoundError', 'NotAllowedError', 'NotReadableError', 'OverconstrainedError', 'InvalidStateError',

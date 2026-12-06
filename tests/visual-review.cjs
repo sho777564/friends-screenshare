@@ -186,6 +186,14 @@ async function run() {
     await check('Independent mute reaches the real audio mixer without changing media volume',"mixer.entries.get('preview-lin:voice').volume===0 && mixer.entries.get('preview-lin:sound').volume===.4");
     await evaluate("cards.get('preview-lin').card.querySelector('.volume-control button').click()");
     await check('Unmute restores the selected voice gain',"mixer.entries.get('preview-lin:voice').volume===1.75");
+    await evaluate(`(() => {
+        window.voiceAlternative = previewAudio.createMediaStreamDestination();
+        const peer = call.peers.get('preview-lin');
+        call.emitVoiceTrack(peer, previewDest.stream);
+        call.emitVoiceTrack(peer, voiceAlternative.stream);
+    })()`);
+    await check('Switching voice routes keeps the active voice volume and the original shared audio',
+        "mixer.entries.get('preview-lin:voice').audio.srcObject===voiceAlternative.stream && mixer.entries.get('preview-lin:voice').volume===1.75 && mixer.entries.get('preview-lin:sound').audio.srcObject===previewDest.stream && mixer.entries.get('preview-lin:sound').volume===.4");
     win.emit('blur');
     await evaluate("window.dispatchEvent(new Event('blur'))");
     await pause(850);

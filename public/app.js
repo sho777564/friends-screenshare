@@ -692,13 +692,13 @@ call.addEventListener('compatibility', event => {
     if (typeof refreshRoomContactNames === 'function') refreshRoomContactNames();
 });
 call.addEventListener('track',event=>{
-    const {id,kind,stream}=event.detail;
+    const {id,kind,stream,revision}=event.detail;
     const peer=call.peers.get(id);
     if(!peer)return;
     const item=peerCard(event.detail);
     if(kind==='screen'){item.stream=stream;renderWatch(id,item);}
     else run(async()=>{
-        if(await mixer.attach(id+':'+kind,stream,{isCurrent:()=>call.peers.get(id)===peer}))refreshPeerVolumes(id);
+        if(await mixer.attach(id+':'+kind,stream,{isCurrent:()=>call.peers.get(id)===peer && (revision === undefined || peer.voicePlayback === revision)}))refreshPeerVolumes(id);
     });
 });
 call.addEventListener('peerleft',event=>{const id=event.detail.id;if(miniPeer===id)run(async()=>{await native.mini(false);restoreMiniView();});peerVolumes.forget(id);volumeWidgets.delete(id);});
@@ -734,6 +734,11 @@ call.addEventListener('peerleft', ({ detail }) => {
     shareLog.connection(detail.id, 'left');
     shareLog.end(detail.id, 'peer-left');
     syncShareLogControls();
+});
+call.addEventListener('voice-route-state', ({detail}) => {
+    const state = {checking:'voice-route-checking', active:'voice-route-active', unchanged:'voice-route-unchanged',
+        returned:'voice-route-returned', 'direct-restored':'voice-route-returned'}[detail.phase];
+    if(state)diagnostic('peer','state',null,{attempt:roomAttempt,state});
 });
 call.addEventListener('route-result', ({detail}) => shareLog.peerEvent(detail.id, 'route-result', {
     status:detail.status, before:detail.before, after:detail.after
@@ -813,7 +818,7 @@ function recordVoiceQuality(peers) {
         const outgoing = peer.media.find(media => media.kind === 'voice' && media.direction === 'send');
         if (!incoming && !outgoing) continue;
         const voice = {
-            path: peer.path, rttMs: peer.rttMs, jitterMs: incoming?.jitterMs,
+            path: peer.voiceRoute?.path ?? peer.path, rttMs: peer.voiceRoute?.rttMs ?? peer.rttMs, jitterMs: incoming?.jitterMs,
             jitterBufferMs: incoming?.jitterBufferMs, receiveLossPct: incoming?.loss,
             concealedSamples: incoming?.concealedSamples,
             sendLossPct: outgoing?.remoteLossFresh ? outgoing.remoteLoss : undefined,
@@ -894,6 +899,19 @@ setInterval(async()=>{
             if(display){const line=document.createElement('div');line.className='stat-line';
                 line.textContent='本端估计上行 '+fmt(peer.availableMbps,2)+' Mbps'
                     +(peer.videoTargetFps?' · 视频目标 '+peer.videoTargetWidth+'×'+peer.videoTargetHeight+' / '+peer.videoTargetFps+' 帧 · 视频上限 '+fmt(peer.videoCeilingMbps,2)+' Mbps':'');
+                box.append(line);
+            }
+            const voiceStatus = live?.voiceRouteStatus;
+            if (voiceStatus && ['checking','active','unchanged','returned','direct-restored'].includes(voiceStatus.phase)) {
+                const line = document.createElement('div');
+                line.className = 'stat-line';
+                line.textContent = {
+                    checking:'语音丢包偏高，正在检查备用线路',
+                    active:'语音已切到更稳的线路' + (peer.voiceRoute ? ' · ' + peer.voiceRoute.path + ' · ' + fmt(peer.voiceRoute.rttMs) + ' ms' : ''),
+                    unchanged:'备用线路没有改善，继续使用原线路',
+                    returned:'语音已回到原线路',
+                    'direct-restored':'原线路已恢复，语音已切回',
+                }[voiceStatus.phase];
                 box.append(line);
             }
             for(const media of peer.media){if(media.kind!=='screen'&&media.direction!=='receive')continue;const line=document.createElement('div');line.className='stat-line';line.textContent=media.kind==='screen'?(media.direction==='send'?'发出 ':'收到 ')+(media.width||'—')+'×'+(media.height||'—')+' · '+fmt(media.fps,1)+' fps · '+fmt(media.bitrate===null?null:media.bitrate/1e6,2)+' Mbps · '+(media.codec||'')+' · '+(media.limitation==='cpu'?'编码负载限制':media.limitation==='bandwidth'?'网络带宽限制':''):(media.kind==='voice'?'语音 ':'共享声音 ')+fmt(media.bitrate===null?null:media.bitrate/1000)+' kbps';box.append(line);}

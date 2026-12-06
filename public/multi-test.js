@@ -23,6 +23,50 @@ async function run(){const clients=[],managers=[],remotes=[],tracks=[],timers=[]
   check('Total 12 Mbps video budget divides to 4 Mbps per remote member',clients.every(c=>[...c.peers.values()].every(p=>p.tx.screen.sender.getParameters().encodings.every(e=>e.maxBitrate===4000000))));
   const guarded = clients[0];
   const guardedPeer = guarded.peers.get(ids[1]);
+  if (!publicSignal) {
+   const other = clients[1];
+   const otherPeer = other.peers.get(ids[0]);
+   const primary = guardedPeer.pc;
+   const primaryVoice = guardedPeer.tx.voice.sender;
+   const primaryStream = guardedPeer.incoming.voice;
+   const otherScreen = otherPeer.tx.screen.sender;
+   const voiceEvents = [];
+   const onVoice = ({detail}) => { if (detail.id === guardedPeer.id && detail.kind === 'voice') voiceEvents.push(detail); };
+   guarded.addEventListener('track', onVoice);
+   const sample = loss => ({ state:'connected', rttMs:49, media:[
+    { kind:'voice', direction:'receive', bitrate:32000, loss, lossMeasured:true },
+   ] });
+   const base = Date.now() - 10000;
+   check('The current clients announce independent voice-route support', guardedPeer.voiceRouteCapable && otherPeer.voiceRouteCapable);
+   for (let i = 0; i < 6; i++) guarded.voiceRoutes.observe(guardedPeer, sample(i === 1 ? 15 : 0), base + i * 2000);
+   check('An isolated loss spike does not start a voice probe', !guardedPeer.voiceRoute);
+   for (let i = 0; i < 6; i++) guarded.voiceRoutes.observe(guardedPeer, sample(15), base + i * 2000);
+   check('Sustained voice loss at 49 ms starts an isolated probe without moving audio yet',
+    guardedPeer.voiceRoute && !guardedPeer.voiceRoute.active && !guardedPeer.voiceRoute.transceiver?.sender.track
+    && guardedPeer.pc === primary && primaryVoice.track === guarded.tracks.voice);
+   const voiceFeed = setInterval(() => guarded.voiceRoutes.observe(guardedPeer, sample(15), Date.now()), 2000);
+   timers.push(voiceFeed);
+   await until(() => guardedPeer.voiceRoute?.active && otherPeer.voiceRoute?.active, 'voice alternative activation');
+   clearInterval(voiceFeed);
+   const activeVoice = guardedPeer.voiceRoute;
+   await until(async () => (await guarded.stats()).find(row => row.id === guardedPeer.id)?.media
+    .some(row => row.kind === 'voice' && row.direction === 'receive' && row.bitrate > 0), 'alternate voice RTP');
+   check('Better voice route carries actual microphone RTP while room, screen and chat stay on their existing connections',
+    voiceEvents.at(-1)?.stream === activeVoice.input && activeVoice.transceiver.sender.track === guarded.tracks.voice
+    && guardedPeer.pc === primary && otherPeer.tx.screen.sender === otherScreen && guardedPeer.channel.readyState === 'open'
+    && (await guarded.stats()).find(row => row.id === guardedPeer.id)?.voiceRoute?.path === 'P2P 直连');
+   await guarded.setTrack('voice', null);
+   check('Removing the microphone clears both primary and alternate senders', !activeVoice.transceiver.sender.track && !primaryVoice.track);
+   await guarded.setTrack('voice', tracks[0], new MediaStream([tracks[0]]));
+   const recoveredAt = Date.now();
+   activeVoice.activatedAt = recoveredAt - 21000;
+   for (let i = 0; i < 6; i++) guarded.voiceRoutes.observe(guardedPeer, sample(0), recoveredAt + i * 2000);
+   await until(() => !guardedPeer.voiceRoute && !otherPeer.voiceRoute, 'return after original voice recovered');
+   check('Recovery restores the original microphone and does not remove the peer',
+    voiceEvents.at(-1)?.stream === primaryStream && guardedPeer.pc === primary && primaryVoice.track === guarded.tracks.voice
+    && guardedPeer.voiceRouteStatus.phase === 'direct-restored');
+   guarded.removeEventListener('track', onVoice);
+  }
   const tightLink = { id: ids[1], protocol:'udp', rttMs:76, availableMbps:.39, media:[
    { kind:'screen', direction:'send', width:640, height:360, bitrate:80000 },
    { kind:'sound', direction:'send', bitrate:100000 },

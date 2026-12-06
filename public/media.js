@@ -2,10 +2,10 @@
  * Microphone and screen audio MUST remain separate throughout the media path.
  */
 (function (root, factory) {
-    const api = factory();
+    const api = factory(typeof module === 'object' && module.exports ? require('./voice-route.js') : root.FriendsVoiceRoute);
     if (typeof module === 'object' && module.exports) module.exports = api;
     else root.FriendsMedia = api;
-})(typeof window === 'object' ? window : globalThis, function () {
+})(typeof window === 'object' ? window : globalThis, function (voiceModule) {
     'use strict';
     const SIGNAL = 'https://p2p.mirotalk.com';
     const KINDS = ['voice', 'sound', 'screen'];
@@ -229,6 +229,57 @@
         return [...codecs.filter(c => c.mimeType.toLowerCase() === mime), ...codecs.filter(c => c.mimeType.toLowerCase() !== mime)];
     }
 
+    function measureRtc(reports, prev, kindForMid) {
+        const now = new Map();
+        const media = [];
+        let pair = null;
+        for (const r of reports.values()) {
+            if (r.type === 'transport' && r.selectedCandidatePairId) pair = reports.get(r.selectedCandidatePairId);
+        }
+        if (!pair) pair = [...reports.values()].find(r => r.type === 'candidate-pair' && r.nominated && r.state === 'succeeded');
+        for (const r of reports.values()) {
+            if (!['inbound-rtp', 'outbound-rtp'].includes(r.type) || r.isRemote) continue;
+            const old = prev.get(r.id), outgoing = r.type === 'outbound-rtp';
+            const bytes = outgoing ? r.bytesSent : r.bytesReceived;
+            const elapsed = old ? (r.timestamp - old.timestamp) / 1000 : 0;
+            const bitrate = old && elapsed > 0 ? Math.max(0, (bytes - old.bytes) * 8 / elapsed) : null;
+            const codec = reports.get(r.codecId);
+            const source=reports.get(r.mediaSourceId);
+            let kind = kindForMid(r.mid);
+            if (!kind && r.kind === 'video') kind = 'screen';
+            const frames = outgoing ? (r.framesSent ?? r.framesEncoded) : r.framesDecoded;
+            const frameDelta = counterDelta(frames, old?.frames);
+            const fps = frameDelta !== null && elapsed > 0 ? frameDelta / elapsed : r.framesPerSecond ?? null;
+            const packets = r.packetsReceived || 0, lost = Math.max(0, r.packetsLost || 0);
+            const intervalPackets = old ? Math.max(0, packets - old.packets) : packets;
+            const intervalLost = old ? Math.max(0, lost - old.lost) : lost;
+            const total = intervalPackets + intervalLost;
+            const emitted = counterDelta(r.jitterBufferEmittedCount, old?.jitterBufferEmittedCount);
+            const freezeSeconds = counterDelta(r.totalFreezesDuration, old?.totalFreezesDuration);
+            const feedback = outgoing && r.remoteId ? reports.get(r.remoteId) : null;
+            media.push({ kind, direction: outgoing ? 'send' : 'receive', width: r.frameWidth, height: r.frameHeight,
+                fps, bitrate, codec: codec?.mimeType, fmtp: codec?.sdpFmtpLine,
+                limitation: r.qualityLimitationReason || '', loss: !outgoing && total ? intervalLost / total * 100 : 0,
+                lossMeasured: !outgoing && total > 0,
+                jitterMs: r.jitter === undefined ? null : r.jitter * 1000,
+                remoteLoss: Number.isFinite(feedback?.fractionLost) ? Math.max(0, feedback.fractionLost * 100) : undefined,
+                remoteLossFresh: Number.isFinite(feedback?.fractionLost) && feedback.timestamp !== old?.feedbackTimestamp,
+                encoderTargetBps: r.targetBitrate,
+                captureFps:source?.framesPerSecond,captureWidth:source?.width,captureHeight:source?.height,
+                encoder:r.encoderImplementation,decoder:r.decoderImplementation,powerEfficient:r.powerEfficientEncoder,
+                encodeMs: outgoing ? intervalMs(r.totalEncodeTime, old?.totalEncodeTime, counterDelta(r.framesEncoded, old?.framesEncoded)) : null,
+                decodeMs: outgoing ? null : intervalMs(r.totalDecodeTime, old?.totalDecodeTime, frameDelta),
+                jitterBufferMs: intervalMs(r.jitterBufferDelay, old?.jitterBufferDelay, emitted),
+                freezeCount: counterDelta(r.freezeCount, old?.freezeCount),
+                freezeMs: freezeSeconds === null ? null : freezeSeconds * 1000,
+                droppedFrames: counterDelta(r.framesDropped, old?.framesDropped),
+                concealedSamples: counterDelta(r.concealedSamples, old?.concealedSamples),
+            });
+            now.set(r.id, { ...r, bytes, frames, lost, packets, feedbackTimestamp: feedback?.timestamp });
+        }
+        return { now,media,pair };
+    }
+
     class Conference extends EventTarget {
         constructor(options = {}) {
             super();
@@ -246,6 +297,7 @@
             this.peerGraceMs = options.peerGraceMs ?? 15000;
             this.iceFallbackDelay=options.iceFallbackDelay??6000;
             this.iceTransportPolicy=options.iceTransportPolicy||'all';
+            this.voiceRoutes = voiceModule ? new voiceModule.VoiceRoutes(this, directIceServers) : null;
         }
         emit(type, detail) { this.dispatchEvent(new CustomEvent(type, { detail })); }
         log(message) { this.emit('status', { message }); }
@@ -355,7 +407,8 @@
                 if (!kind) return;
                 const stream = new MediaStream([event.track]);
                 p.incoming[kind] = stream;
-                this.emit('track', { id, name: p.name, kind, stream, track: event.track });
+                if (kind !== 'voice') this.emit('track', { id, name: p.name, kind, stream, track:event.track });
+                else if (!p.voiceRoute?.active) this.emitVoiceTrack(p, stream);
             };
             pc.onconnectionstatechange = () => {
                 this.emit('connection', { id, state: pc.connectionState });
@@ -386,6 +439,10 @@
                 this.setCodecs(p);
                 await this.negotiate(p);
             }
+        }
+        emitVoiceTrack(peer, stream) {
+            const revision = peer.voicePlayback = (peer.voicePlayback || 0) + 1;
+            this.emit('track', { id:peer.id, name:peer.name, kind:'voice', stream, revision });
         }
         setCodecs(p) {
             const caps = RTCRtpReceiver.getCapabilities?.('video');
@@ -592,7 +649,7 @@
                 if (this.peers.get(p.id) !== p) return;
                 channel.send(JSON.stringify({
                     type: 'hello', version: '2.5.0', identity: this.uuid,
-                    screenFeedback: 1, participants: MAX_PARTICIPANTS, control: 2, chatImage: 1, friendRequests: 1,
+                    screenFeedback: 1, participants: MAX_PARTICIPANTS, control: 2, chatImage: 1, friendRequests: 1, voiceRoute: this.voiceRoutes ? 1 : 0,
                 }));
                 this.emit('dataready', { id: p.id });
             };
@@ -607,6 +664,7 @@
                     p.controlProtocol = data.control;
                     p.chatImage = data.chatImage === 1;
                     p.friendRequests = data.friendRequests === 1;
+                    p.voiceRouteCapable = data.voiceRoute === 1;
                     // Older clients provide their room identity only over the data channel.
                     p.identity ||= stableIdentity(data.identity);
                     if (p.identity && !this.keepLatestPeer(p)) return;
@@ -614,6 +672,8 @@
                 } else if (data.type === 'screen-feedback' && Number.isFinite(data.fps) && data.fps >= 0 && data.fps <= 240
                     && Number.isFinite(data.height) && data.height > 0 && data.height <= 16384) {
                     p.delivered = { fps:data.fps, height:data.height, at:Date.now() };
+                } else if (data.type === 'voice-route') {
+                    void this.voiceRoutes?.receive(p, data).catch(() => this.voiceRoutes?.failed(p));
                 } else if (data.type === 'peer-leaving') {
                     if (this.peers.get(p.id) === p) this.removePeer(p.id);
                 } else if (data.type === 'viewer' && typeof data.video === 'boolean') {
@@ -751,6 +811,7 @@
             this.streams[kind] = track ? (stream || new MediaStream([track])) : null;
             if (track && 'contentHint' in track) track.contentHint = kind === 'screen' ? videoHint(this.quality.mode) : kind === 'sound' ? 'music' : 'speech';
             await Promise.all([...this.peers.values()].map(async p => {
+                if (kind === 'voice') await this.voiceRoutes?.updateTrack(p);
                 if (!p.tx[kind]) return;
                 await p.tx[kind].sender.replaceTrack(track || null);
                 if (track) await this.applySenderQuality(p);
@@ -809,6 +870,7 @@
                 return;
             }
             p.retiring = true;
+            if (!p.voiceRoute?.active) this.voiceRoutes?.end(p, 'unchanged', false, false);
             clearTimeout(p.recoveryTimer);
             const checkMedia = () => {
                 if (this.peers.get(id) !== p) return;
@@ -822,6 +884,7 @@
         removePeer(id) {
             const p = this.peers.get(id); if (!p) return;
             this.finishRouteReview(p);
+            this.voiceRoutes?.end(p, 'returned', false, false);
             clearTimeout(p.fallbackTimer);
             clearTimeout(p.recoveryTimer);
             clearTimeout(p.retireTimer);
@@ -845,54 +908,8 @@
                 try { reports = await p.pc.getStats(); }
                 catch (error) { if (this.peers.get(p.id) !== p) continue; throw error; }
                 if (this.peers.get(p.id) !== p) continue;
-                const now = new Map();
-                const prev = this.previous.get(p.id) || new Map();
-                const media = [];
-                let pair = null;
-                for (const r of reports.values()) {
-                    if (r.type === 'transport' && r.selectedCandidatePairId) pair = reports.get(r.selectedCandidatePairId);
-                }
-                if (!pair) pair = [...reports.values()].find(r => r.type === 'candidate-pair' && r.nominated && r.state === 'succeeded');
-                for (const r of reports.values()) {
-                    if (!['inbound-rtp', 'outbound-rtp'].includes(r.type) || r.isRemote) continue;
-                    const old = prev.get(r.id), outgoing = r.type === 'outbound-rtp';
-                    const bytes = outgoing ? r.bytesSent : r.bytesReceived;
-                    const elapsed = old ? (r.timestamp - old.timestamp) / 1000 : 0;
-                    const bitrate = old && elapsed > 0 ? Math.max(0, (bytes - old.bytes) * 8 / elapsed) : null;
-                    const codec = reports.get(r.codecId);
-                    const source=reports.get(r.mediaSourceId);
-                    let kind = KINDS.find(k => p.tx[k]?.mid === r.mid);
-                    if (!kind && r.kind === 'video') kind = 'screen';
-                    const frames = outgoing ? (r.framesSent ?? r.framesEncoded) : r.framesDecoded;
-                    const frameDelta = counterDelta(frames, old?.frames);
-                    const fps = frameDelta !== null && elapsed > 0 ? frameDelta / elapsed : r.framesPerSecond ?? null;
-                    const packets = r.packetsReceived || 0, lost = Math.max(0, r.packetsLost || 0);
-                    const intervalPackets = old ? Math.max(0, packets - old.packets) : packets;
-                    const intervalLost = old ? Math.max(0, lost - old.lost) : lost;
-                    const total = intervalPackets + intervalLost;
-                    const emitted = counterDelta(r.jitterBufferEmittedCount, old?.jitterBufferEmittedCount);
-                    const freezeSeconds = counterDelta(r.totalFreezesDuration, old?.totalFreezesDuration);
-                    const feedback = outgoing && r.remoteId ? reports.get(r.remoteId) : null;
-                    media.push({ kind, direction: outgoing ? 'send' : 'receive', width: r.frameWidth, height: r.frameHeight,
-                        fps, bitrate, codec: codec?.mimeType, fmtp: codec?.sdpFmtpLine,
-                        limitation: r.qualityLimitationReason || '', loss: !outgoing && total ? intervalLost / total * 100 : 0,
-                        lossMeasured: !outgoing && total > 0,
-                        jitterMs: r.jitter === undefined ? null : r.jitter * 1000,
-                        remoteLoss: Number.isFinite(feedback?.fractionLost) ? Math.max(0, feedback.fractionLost * 100) : undefined,
-                        remoteLossFresh: Number.isFinite(feedback?.fractionLost) && feedback.timestamp !== old?.feedbackTimestamp,
-                        encoderTargetBps: r.targetBitrate,
-                        captureFps:source?.framesPerSecond,captureWidth:source?.width,captureHeight:source?.height,
-                        encoder:r.encoderImplementation,decoder:r.decoderImplementation,powerEfficient:r.powerEfficientEncoder,
-                        encodeMs: outgoing ? intervalMs(r.totalEncodeTime, old?.totalEncodeTime, counterDelta(r.framesEncoded, old?.framesEncoded)) : null,
-                        decodeMs: outgoing ? null : intervalMs(r.totalDecodeTime, old?.totalDecodeTime, frameDelta),
-                        jitterBufferMs: intervalMs(r.jitterBufferDelay, old?.jitterBufferDelay, emitted),
-                        freezeCount: counterDelta(r.freezeCount, old?.freezeCount),
-                        freezeMs: freezeSeconds === null ? null : freezeSeconds * 1000,
-                        droppedFrames: counterDelta(r.framesDropped, old?.framesDropped),
-                        concealedSamples: counterDelta(r.concealedSamples, old?.concealedSamples),
-                    });
-                    now.set(r.id, { ...r, bytes, frames, lost, packets, feedbackTimestamp: feedback?.timestamp });
-                }
+                const {now,media,pair} = measureRtc(reports, this.previous.get(p.id) || new Map(),
+                    mid => KINDS.find(kind => p.tx[kind]?.mid === mid));
                 this.previous.set(p.id, now);
                 const local = pair && reports.get(pair.localCandidateId), remote = pair && reports.get(pair.remoteCandidateId);
                 if (p.selectedPair && pair?.id && p.selectedPair !== pair.id) {
@@ -900,14 +917,33 @@
                     p.routeSamples = [];
                 }
                 p.selectedPair = pair?.id;
-                output.push({ id: p.id, name: p.name, state: p.pc.connectionState,
+                const sample = { id: p.id, name: p.name, state: p.pc.connectionState,
                     iceState: p.pc.iceConnectionState, relayProtocol: local?.relayProtocol || remote?.relayProtocol,
                     path: !pair ? '等待连接' : local?.candidateType === 'relay' || remote?.candidateType === 'relay' ? 'TURN 中继' : 'P2P 直连',
                     protocol: local?.protocol || '', rttMs: pair?.currentRoundTripTime === undefined ? null : pair.currentRoundTripTime * 1000,
                     availableMbps: pair?.availableOutgoingBitrate === undefined ? null : pair.availableOutgoingBitrate / 1000000,
                     videoCeilingMbps: p.videoBudget?.bps / 1_000_000,
                     videoBudgetReason: p.videoBudget?.reason,
-                    media });
+                    media };
+                const job = p.voiceRoute;
+                this.voiceRoutes?.observe(p, sample, Date.now());
+                if (job?.active && p.voiceRoute === job) {
+                    let voiceReports;
+                    try { voiceReports = await job.pc.getStats(); } catch {}
+                    if (voiceReports && p.voiceRoute === job) {
+                        const route = measureRtc(voiceReports, job.previous || new Map(), () => 'voice');
+                        job.previous = route.now;
+                        const routeRtt = route.pair?.currentRoundTripTime === undefined ? null : route.pair.currentRoundTripTime * 1000;
+                        if (route.pair && this.voiceRoutes.reviewActive(p, job, { media:route.media, rttMs:routeRtt }, sample, Date.now())) {
+                            const from = voiceReports.get(route.pair.localCandidateId);
+                            const to = voiceReports.get(route.pair.remoteCandidateId);
+                            sample.voiceRoute = { path:from?.candidateType === 'relay' || to?.candidateType === 'relay' ? 'TURN 中继' : 'P2P 直连',
+                                rttMs:routeRtt };
+                            sample.media = [...media.filter(row => row.kind !== 'voice'), ...route.media];
+                        }
+                    }
+                }
+                if (this.peers.get(p.id) === p) output.push(sample);
             }
             return output;
         }
