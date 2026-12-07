@@ -14,10 +14,10 @@
             this.analyser=context.createAnalyser();this.analyser.fftSize=512;
             this.nodes=[source,this.gain,limiter,this.analyser,destination];
             let tail=source;this.mode=mode;this.fallback=false;
-            if(mode==='rnnoise'){
+            if(mode==='rnnoise'||mode==='balanced'){
                 try {
                     await context.audioWorklet.addModule('noiseSuppressionProcessor.js');
-                    const node=new AudioWorkletNode(context,'noiseSuppressionProcessor',{numberOfInputs:1,numberOfOutputs:1,outputChannelCount:[1]});this.worklet=node;
+                    const node=new AudioWorkletNode(context,'noiseSuppressionProcessor',{numberOfInputs:1,numberOfOutputs:1,outputChannelCount:[1],processorOptions:{balanced:mode==='balanced'}});this.worklet=node;
                     await new Promise((resolve,reject)=>{
                         const timer=setTimeout(()=>reject(new Error('神经网络降噪初始化超时')),12000);
                         node.port.onmessage=async({data})=>{

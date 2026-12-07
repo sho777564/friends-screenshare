@@ -85,18 +85,20 @@ class RNNoiseContextManager {
                 heap[this.wasmPcmInputF32Index + i] = frameBuffer[i] * SHIFT_16_BIT_NR;
             }
 
-            this.module._rnnoise_process_frame(this.rnnoiseContext, this.wasmPcmInput, this.wasmPcmInput);
+            const speech = this.module._rnnoise_process_frame(this.rnnoiseContext, this.wasmPcmInput, this.wasmPcmInput);
 
             heap = this.module.HEAPF32;
             for (let i = 0; i < RNNOISE_FRAME_SIZE; i++) {
                 processedBuffer[i] = heap[this.wasmPcmInputF32Index + i] / SHIFT_16_BIT_NR;
             }
+            return speech;
         } catch (error) {
             console.error('Frame processing failed:', error);
             messagePort.postMessage({ type: 'wasm-error', error: error.message });
             for (let i = 0; i < RNNOISE_FRAME_SIZE; i++) {
                 processedBuffer[i] = frameBuffer[i];
             }
+            return null;
         }
     }
 
@@ -150,9 +152,42 @@ class AudioFrameBuffer {
     }
 }
 
+// The bundled RNNoise model outputs audio two frames behind its input.
+class BalancedNoiseMix {
+    constructor() {
+        this.rawHistory = [new Float32Array(RNNOISE_FRAME_SIZE), new Float32Array(RNNOISE_FRAME_SIZE)];
+        this.rawIndex = 0;
+        this.speechFrames = 0;
+        this.speechTail = 0;
+        this.mix = 0;
+    }
+
+    process(raw, cleaned, speech) {
+        const alignedRaw = this.rawHistory[this.rawIndex];
+        if (Number.isFinite(speech)) {
+            this.speechFrames = speech >= .65 ? Math.min(2, this.speechFrames + 1) : 0;
+            this.speechTail = this.speechFrames === 2 ? 7 : Math.max(0, this.speechTail - 1);
+            const target = this.speechTail > 0 ? .24 : 0;
+            const nextMix = this.mix + (target - this.mix) * (target > this.mix ? .6 : .25);
+            const step = (nextMix - this.mix) / RNNOISE_FRAME_SIZE;
+            for (let i = 0; i < RNNOISE_FRAME_SIZE; i++) {
+                this.mix += step;
+                cleaned[i] += (alignedRaw[i] - cleaned[i]) * this.mix;
+            }
+            this.mix = nextMix;
+        } else {
+            this.speechFrames = 0;
+            this.speechTail = 0;
+            this.mix = 0;
+        }
+        alignedRaw.set(raw);
+        this.rawIndex = 1 - this.rawIndex;
+    }
+}
+
 // Handle audio worklet processing
 class RNNoiseProcessor extends AudioWorkletProcessor {
-    constructor() {
+    constructor(options) {
         super();
         this.initialized = false;
         this.enabled = false;
@@ -164,6 +199,7 @@ class RNNoiseProcessor extends AudioWorkletProcessor {
         this.wasmInitializer = new WasmModuleInitializer(this.port);
         this.contextManager = null;
         this.frameBuffer = new AudioFrameBuffer();
+        this.balance = options?.processorOptions?.balanced ? new BalancedNoiseMix() : null;
 
         this.setupMessageHandler();
         this.port.postMessage({ type: 'request-wasm' });
@@ -223,16 +259,17 @@ class RNNoiseProcessor extends AudioWorkletProcessor {
             const isFrameReady = this.frameBuffer.addSample(input[i]);
 
             if (isFrameReady) {
-                this.contextManager.processFrame(
+                const speech = this.contextManager.processFrame(
                     this.frameBuffer.getFrameBuffer(),
                     this.frameBuffer.getProcessedBuffer(),
                     this.port
                 );
+                this.balance?.process(this.frameBuffer.getFrameBuffer(), this.frameBuffer.getProcessedBuffer(), speech);
                 this.frameBuffer.resetBuffer();
             }
 
             // Output processed sample if available, else fallback to input (with safety)
-            let sample = this.frameBuffer.hasProcessed() ? this.frameBuffer.getProcessedSample() : input[i];
+            const sample = this.frameBuffer.hasProcessed() ? this.frameBuffer.getProcessedSample() : this.balance ? 0 : input[i];
             output[i] = Number.isFinite(sample) ? sample : 0;
         }
 

@@ -81,6 +81,20 @@ async function run() {
     await evaluate("$('settingsDialog').close();$('settingsOpen').click()");
     await shot('02-settings');
     await check('All four settings destinations remain available',"document.querySelectorAll('.settings-nav [data-tab]').length===4");
+    await check('Balanced denoising is available in the audio settings', "Array.from($('noiseMode').options).some(option=>option.value==='balanced' && option.textContent.includes('均衡'))");
+    await check('Balanced denoising initializes a real RNNoise microphone worklet', `(async()=>{
+        const context = new AudioContext({sinkId:{type:'none'}});
+        const source = context.createMediaStreamDestination();
+        const pipeline = new FriendsAudio.VoicePipeline();
+        try {
+            const cleaned = await pipeline.start(source.stream, {mode:'balanced',gain:100});
+            return pipeline.mode==='balanced' && !pipeline.fallback && Boolean(pipeline.worklet) && cleaned.getAudioTracks().length===1;
+        } finally {
+            await pipeline.stop();
+            source.stream.getTracks().forEach(track=>track.stop());
+            await context.close();
+        }
+    })()`);
     await evaluate("document.getElementById('settingsDialog').close()");
     if (process.argv.includes('--baseline')) { app.quit(); return; }
     await evaluate("openSettings('video')");await shot('03-video-settings');

@@ -372,7 +372,8 @@ async function openRoomMic(socket){
         await call.setTrack('voice',output.getAudioTracks()[0],output);previous?.getTracks().forEach(t=>t.stop());
         if(!current())return;
         const actual=next.getAudioTracks()[0].getSettings();
-        $('aecStatus').textContent='麦克风回声消除：'+(actual.echoCancellation?'已开启':'未确认开启')+'；降噪：'+(voice.mode==='rnnoise'?'RNNoise 神经网络':voice.mode==='browser'?'标准降噪':'关闭')+'。共享声音独立传输。';
+        const noiseLabel = { rnnoise:'RNNoise 神经网络', balanced:'均衡降噪', browser:'标准降噪', off:'关闭' }[voice.mode];
+        $('aecStatus').textContent='麦克风回声消除：'+(actual.echoCancellation?'已开启':'未确认开启')+'；降噪：'+noiseLabel+'。共享声音独立传输。';
         if(voice.fallback)toast('增强降噪初始化失败，已退回标准降噪；共享声音不受影响。');
         await enumerate();if(current())applyMute();
     }catch(error){
