@@ -17,6 +17,14 @@
         'new', 'disconnected', 'failed', 'closed', 'recovering', 'route-probe', 'crashed', 'killed', 'oom', 'launch-failed',
         'abnormal-exit', 'integrity-failure', 'clean-exit',
         'voice-route-checking', 'voice-route-active', 'voice-route-unchanged', 'voice-route-returned']);
+    const voiceProbeStates = new Set(['voice-route-checking', 'voice-route-active', 'voice-route-unchanged', 'voice-route-returned']);
+    const probeOptions = {
+        mode:new Set(['direct', 'relay']),
+        transport:new Set(['signal', 'data']),
+        stage:new Set(['gathering', 'waiting-answer', 'connecting', 'measuring', 'waiting-result', 'activating', 'active']),
+        reason:new Set(['timeout', 'ice-failed', 'signal-unavailable', 'negotiation-error', 'no-relay', 'probe-error',
+            'superseded', 'peer-ended', 'primary-recovered', 'loss-too-high', 'delay-too-high', 'no-audio-track', 'quality-degraded']),
+    };
     const signalCauses = new Set(['ping timeout', 'transport close', 'transport error', 'io server disconnect', 'io client disconnect', 'parse error']);
     const errorNames = new Set(['Error', 'TypeError', 'RangeError', 'ReferenceError', 'SyntaxError', 'AbortError',
         'NotFoundError', 'NotAllowedError', 'NotReadableError', 'OverconstrainedError', 'InvalidStateError',
@@ -34,6 +42,7 @@
         'reader-failed','invalid-input','invalid-bounds','hook-failed','cursor-overlay-unsupported','heartbeat-timeout',
         'session-locked','grant-timeout','grant-ready','window-hidden','quit']);
     const callOutcomes = new Set(['accepted','missed','unanswered','declined','busy','cancelled','failed']);
+    const noiseModes = new Set(['advanced', 'rnnoise', 'balanced', 'browser', 'off']);
     const voicePaths = new Set(['P2P 直连', 'TURN 中继']);
     const voiceMetrics = {
         rttMs: 60000, jitterMs: 60000, jitterBufferMs: 60000,
@@ -80,6 +89,7 @@
         if (!record || !areas.has(record.area) || !events.has(record.event)) return null;
         const entry = { area: record.area, event: record.event };
         if (modes.has(record.mode)) entry.mode = record.mode;
+        if (record.area === 'microphone' && noiseModes.has(record.noiseMode)) entry.noiseMode = record.noiseMode;
         if (states.has(record.state)) entry.state = record.state;
         if (record.area === 'signal' && signalCauses.has(record.signalCause)) entry.signalCause = record.signalCause;
         if (record.area === 'phone' && ['outcome','ready'].includes(record.event)) {
@@ -99,6 +109,22 @@
                 if (Number.isFinite(value) && value >= 0 && value <= maximum) voice[key] = Math.round(value * 100) / 100;
             }
             if (Object.keys(voice).length) entry.voice = voice;
+        }
+        if (record.area === 'peer' && record.event === 'state' && voiceProbeStates.has(record.state) && record.voiceProbe) {
+            const voiceProbe = {};
+            for (const [key, values] of Object.entries(probeOptions)) {
+                if (values.has(record.voiceProbe[key])) voiceProbe[key] = record.voiceProbe[key];
+            }
+            for (const key of ['localRelay', 'remoteRelay']) {
+                if (typeof record.voiceProbe[key] === 'boolean') voiceProbe[key] = record.voiceProbe[key];
+            }
+            for (const side of ['local', 'remote']) {
+                const { loss, rtt } = record.voiceProbe[side] || {};
+                if (Number.isFinite(loss) && loss >= 0 && loss <= 100 && Number.isFinite(rtt) && rtt >= 0 && rtt <= 3000) {
+                    voiceProbe[side] = { loss:Math.round(loss * 100) / 100, rtt:Math.round(rtt) };
+                }
+            }
+            if (Object.keys(voiceProbe).length) entry.voiceProbe = voiceProbe;
         }
         if (typeof record.source === 'string' && record.source.length <= 64) {
             const frame = /^([\w.-]+\.(?:js|cjs)):\d{1,6}:\d{1,6}$/.exec(record.source);

@@ -1,0 +1,19 @@
+Tongping bundles the following Windows x64 runtime assets for local microphone
+noise reduction. The original upstream assets are unmodified.
+
+- DPDFNet-2 high-resolution 48 kHz model, by Daniel Rika, Nino Sapir and Ido Gus
+  (Ceva). Apache-2.0. Upstream project and model distribution:
+  https://github.com/ceva-ip/DPDFNet
+  https://github.com/k2-fsa/sherpa-onnx/releases/download/speech-enhancement-models/dpdfnet2_48khz_hr.onnx
+  The file is named dpdfnet2-48k.onnx here.
+  SHA-256: 0b399f8a58dc4d70d8cd97541f5c39869406145193b957d00a03b66070944928
+
+- sherpa-onnx-win-x64 2.0.4, by the sherpa-onnx contributors. Apache-2.0.
+  https://github.com/k2-fsa/sherpa-onnx/tree/v2.0.4
+  https://www.npmjs.com/package/sherpa-onnx-win-x64/v/2.0.4
+
+- ONNX Runtime 1.28.2, by Microsoft and contributors. MIT. Included in the
+  sherpa-onnx package above; see ONNX-Runtime-ThirdPartyNotices.txt.
+  https://github.com/microsoft/onnxruntime/tree/v1.28.2
+
+Applicable licenses are included alongside these files.

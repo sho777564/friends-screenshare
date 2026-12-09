@@ -8,6 +8,9 @@
     const intervalMs = 35;
     const maxProbeMs = 24000;
     const cooldownMs = 150000;
+    const severeRetryMs = 60000;
+    const severeLoss = 25;
+    const emergencyRtt = 450;
     const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
     const median = values => [...values].sort((a, b) => a - b)[Math.floor(values.length / 2)];
     const sampleLoss = sample => {
@@ -16,15 +19,17 @@
     };
     const validResult = data => Number.isFinite(data?.loss) && data.loss >= 0 && data.loss <= 100
         && Number.isFinite(data.rtt) && data.rtt >= 0 && data.rtt <= 3000;
-    const improved = (primary, local, remote) => validResult(local) && validResult(remote)
+    const normalRtt = primary => Math.min(220, Math.max(125, primary.rtt + 90));
+    const improved = (primary, local, remote, emergency = false) => validResult(local) && validResult(remote)
         && Math.max(local.loss, remote.loss) <= 3
         && primary.loss - local.loss >= 4
-        && Math.max(local.rtt, remote.rtt) <= Math.min(220, Math.max(125, primary.rtt + 90));
+        && Math.max(local.rtt, remote.rtt) <= (emergency && primary.loss >= severeLoss ? emergencyRtt : normalRtt(primary));
+    const recoveryMode = mode => mode === 'relay' ? 'direct' : 'relay';
     const validSdp = (sdp, type) => typeof sdp === 'string' && sdp.length < 9250
         && sdp.startsWith('v=0') && sdp.split(/\r?\n/).filter(line => line.startsWith('m='))
             .map(line => line.slice(2).split(' ')[0]).join(',') === 'audio,application' && ['offer','answer'].includes(type);
 
-    // Wait for local candidates so the two offers fit on the existing reliable channel.
+    // Include ICE candidates in each description, so recovery needs no separate candidate messages.
     function gathered(pc) {
         if (pc.iceGatheringState === 'complete') return Promise.resolve();
         return new Promise(resolve => {
@@ -45,18 +50,29 @@
             this.call = call;
             this.directIceServers = directIceServers;
         }
+        canStart(peer) {
+            return peer.voiceRouteSignal && this.call.canSignal?.(peer)
+                || peer.voiceRouteCapable && peer.channel?.readyState === 'open';
+        }
         send(peer, job, action, values = {}) {
-            return this.call.sendPeerData(peer.id, { type:'voice-route', id:job.id, action, ...values });
+            const message = { type:'voice-route', id:job.id, action, ...values };
+            if (this.call.sendVoiceRouteSignal?.(peer, message)) {
+                job.transport = 'signal';
+                return true;
+            }
+            if (!this.call.sendPeerData(peer.id, message)) return false;
+            job.transport = 'data';
+            return true;
         }
         current(peer, job) {
             return this.call.peers.get(peer.id) === peer && peer.voiceRoute === job;
         }
         status(peer, phase, detail = {}) {
             peer.voiceRouteStatus = { phase, ...detail };
-            this.call.emit('voice-route-state', { id:peer.id, phase });
+            this.call.emit('voice-route-state', { id:peer.id, phase, ...detail });
         }
         observe(peer, sample, now) {
-            if (!peer.voiceRouteCapable || peer.retiring || sample.state !== 'connected' || peer.channel?.readyState !== 'open') return;
+            if (peer.retiring || sample.state !== 'connected' || !this.canStart(peer)) return;
             const loss = sampleLoss(sample);
             const windows = peer.voiceLossWindows ||= [];
             if (loss === null || !Number.isFinite(sample.rttMs)) {
@@ -73,8 +89,11 @@
             }
             if (peer.voiceRoute || now < (peer.nextVoiceProbe || 0) || windows.length < 6
                 || now - windows[0].at < 8500 || windows.filter(row => row.loss >= 7).length < 5) return;
-            peer.nextVoiceProbe = now + cooldownMs;
-            this.start(peer, 'direct').catch(() => this.failed(peer));
+            const severe = peer.voiceRouteSignal && median(windows.map(row => row.loss)) >= severeLoss;
+            const relayFirst = severe && sample.path !== 'TURN 中继' && this.iceServers(peer, 'relay').length > 0;
+            const mode = relayFirst ? 'relay' : 'direct';
+            peer.nextVoiceProbe = now + (severe ? severeRetryMs : cooldownMs);
+            void this.start(peer, mode, recoveryMode(mode));
         }
         reviewActive(peer, job, alternative, primary, now) {
             if (now - job.activatedAt < 4000) return true;
@@ -83,11 +102,12 @@
             const samples = job.afterSwitch ||= [];
             if (originalLoss === null || backupLoss === null) { samples.length = 0; return true; }
             if (samples.length && now - samples.at(-1).at > 5000) samples.length = 0;
-            const delayRaised = Number.isFinite(alternative.rttMs) && alternative.rttMs >= Math.max(280, primary.rttMs + 120);
+            const delayLimit = job.emergency ? Math.max(280, (job.localResult?.rtt ?? 0) + 60) : 280;
+            const delayRaised = Number.isFinite(alternative.rttMs) && alternative.rttMs >= Math.max(delayLimit, primary.rttMs + 120);
             samples.push({ at:now, worse:delayRaised || backupLoss >= 6 && backupLoss >= originalLoss - 2 });
             if (samples.length > 5) samples.shift();
             if (samples.length < 5 || now - samples[0].at < 6500 || samples.filter(row => row.worse).length < 4) return true;
-            this.end(peer, 'returned');
+            this.end(peer, 'returned', true, true, 'quality-degraded');
             return false;
         }
         iceServers(peer, mode) {
@@ -105,9 +125,9 @@
                 iceServers:servers, iceTransportPolicy:mode === 'relay' ? 'relay' : 'all', bundlePolicy:'max-bundle',
             });
             const job = { id, mode, initiator, pc, received:new Set(), echoes:new Set(), sentTimes:new Map(), rtts:[],
-                input:null, channel:null, active:false, activationPending:false };
+                input:null, channel:null, active:false, activationPending:false, stage:'gathering' };
             peer.voiceRoute = job;
-            job.deadline = setTimeout(() => this.failed(peer, job), maxProbeMs);
+            job.deadline = setTimeout(() => this.failed(peer, job, 'timeout'), maxProbeMs);
             pc.ontrack = ({ track }) => {
                 if (track.kind === 'audio' && this.current(peer, job)) job.input = new MediaStream([track]);
             };
@@ -119,26 +139,31 @@
             pc.onconnectionstatechange = () => {
                 if (!this.current(peer, job)) return;
                 clearTimeout(job.disconnectTimer);
-                if (pc.connectionState === 'failed' || pc.connectionState === 'closed') this.failed(peer, job);
+                if (pc.connectionState === 'failed' || pc.connectionState === 'closed') this.failed(peer, job, 'ice-failed');
                 if (pc.connectionState === 'disconnected' && job.active) {
-                    job.disconnectTimer = setTimeout(() => this.failed(peer, job), 2400);
+                    job.disconnectTimer = setTimeout(() => this.failed(peer, job, 'ice-failed'), 2400);
                 }
             };
-            this.status(peer, 'checking', { mode });
+            this.status(peer, 'checking', { mode, stage:job.stage });
             return job;
         }
-        async start(peer, mode) {
-            if (this.call.peers.get(peer.id) !== peer || peer.voiceRoute || peer.retiring || peer.channel?.readyState !== 'open') return;
-            const job = this.create(peer, crypto.randomUUID(), mode, true);
-            if (!job) { this.status(peer, 'unchanged'); return; }
+        async start(peer, mode, retryMode = null) {
+            if (this.call.peers.get(peer.id) !== peer || peer.voiceRoute || peer.retiring || !this.canStart(peer)) return;
+            let job;
             try {
+                job = this.create(peer, crypto.randomUUID(), mode, true);
+                if (!job) { this.status(peer, 'unchanged', { mode, reason:'no-relay' }); return; }
+                job.retryMode = retryMode;
                 job.transceiver = job.pc.addTransceiver('audio', { direction:'sendrecv' });
                 this.attachProbe(peer, job, job.pc.createDataChannel('voice-route-probe', { ordered:false, maxRetransmits:0 }));
                 await job.pc.setLocalDescription(await job.pc.createOffer());
                 await gathered(job.pc);
-                if (this.current(peer, job) && !this.send(peer, job, 'offer', { mode, sdp:job.pc.localDescription.sdp })) this.failed(peer, job);
+                if (!this.current(peer, job)) return;
+                job.stage = 'waiting-answer';
+                if (!this.send(peer, job, 'offer', { mode, sdp:job.pc.localDescription.sdp })) this.failed(peer, job, 'signal-unavailable');
             } catch {
-                this.failed(peer, job);
+                if (job) this.failed(peer, job, 'negotiation-error');
+                else this.status(peer, 'unchanged', { mode, reason:'negotiation-error' });
             }
         }
         attachProbe(peer, job, channel) {
@@ -165,6 +190,7 @@
             const probe = async () => {
                 if (probing) return;
                 probing = true;
+                job.stage = 'measuring';
                 try {
                     for (let index = 0; index < packetCount; index++) {
                         if (!this.current(peer, job) || channel.readyState !== 'open') return;
@@ -181,83 +207,102 @@
                         loss: (packetCount - job.received.size) / packetCount * 100,
                         rtt: job.rtts.length >= 8 ? median(job.rtts) : 3000,
                     };
-                    if (!this.send(peer, job, 'result', { result:job.localResult })) { this.failed(peer, job); return; }
+                    job.stage = 'waiting-result';
+                    if (!this.send(peer, job, 'result', { result:job.localResult })) {
+                        this.failed(peer, job, 'signal-unavailable');
+                        return;
+                    }
                     await this.decide(peer, job);
                 } catch {
-                    this.failed(peer, job);
+                    this.failed(peer, job, 'probe-error');
                 }
             };
             channel.onopen = () => { void probe(); };
             if (channel.readyState === 'open') void probe();
         }
         async receive(peer, message) {
-            if (!peer.voiceRouteCapable || peer.retiring || typeof message.id !== 'string'
+            if ((!peer.voiceRouteCapable && !peer.voiceRouteSignal) || peer.retiring || typeof message.id !== 'string'
                 || !/^[a-f0-9-]{36}$/.test(message.id)) return;
             let job = peer.voiceRoute;
             if (message.action === 'offer') {
                 if (!validSdp(message.sdp, 'offer') || !['direct','relay'].includes(message.mode)) return;
                 if (job?.active || job?.activationPending || job?.id === message.id) return;
                 if (job && (!job.initiator || job.id < message.id)) return;
-                // Allow one relay retry after a direct offer, without accepting repeated probes.
+                // Allow one retry using the other path within each cycle.
                 const now = Date.now();
                 if (!job && now < (peer.nextIncomingVoiceProbe || 0)) {
-                    if (message.mode !== 'relay' || now >= (peer.incomingRelayUntil || 0)) return;
-                    peer.incomingRelayUntil = 0;
+                    if (message.mode !== peer.incomingRetryMode || now >= peer.incomingRetryUntil) return;
+                    peer.incomingRetryMode = null;
                 } else {
-                    peer.nextIncomingVoiceProbe = now + cooldownMs;
-                    peer.incomingRelayUntil = message.mode === 'direct' ? now + 42000 : 0;
+                    peer.nextIncomingVoiceProbe = now + (peer.voiceRouteSignal ? severeRetryMs : cooldownMs);
+                    peer.incomingRetryMode = recoveryMode(message.mode);
+                    peer.incomingRetryUntil = now + maxProbeMs + 18000;
                 }
-                if (job) this.end(peer, 'superseded', true);
+                if (job) this.end(peer, 'unchanged', false, true, 'superseded');
                 job = this.create(peer, message.id, message.mode, false);
-                if (!job) return;
+                if (!job) { this.status(peer, 'unchanged', { mode:message.mode, reason:'no-relay' }); return; }
                 try {
                     await job.pc.setRemoteDescription({ type:'offer', sdp:message.sdp });
                     job.transceiver = job.pc.getTransceivers()[0];
                     job.transceiver.direction = 'sendrecv';
                     await job.pc.setLocalDescription(await job.pc.createAnswer());
                     await gathered(job.pc);
-                    if (this.current(peer, job) && !this.send(peer, job, 'answer', { sdp:job.pc.localDescription.sdp })) this.failed(peer, job);
+                    if (!this.current(peer, job)) return;
+                    job.stage = 'connecting';
+                    if (!this.send(peer, job, 'answer', { sdp:job.pc.localDescription.sdp })) this.failed(peer, job, 'signal-unavailable');
                 } catch {
-                    this.failed(peer, job);
+                    this.failed(peer, job, 'negotiation-error');
                 }
                 return;
             }
             if (!job || job.id !== message.id || !this.current(peer, job)) return;
             try {
                 if (message.action === 'answer' && job.initiator && !job.pc.remoteDescription && validSdp(message.sdp, 'answer')) {
+                    job.stage = 'connecting';
                     await job.pc.setRemoteDescription({ type:'answer', sdp:message.sdp });
                 } else if (message.action === 'result' && !job.remoteResult && validResult(message.result)) {
                     job.remoteResult = message.result;
                     await this.decide(peer, job);
                 } else if (message.action === 'activate' && !job.initiator && !job.active && !job.activationPending
                     && job.localResult && job.remoteResult && Math.max(job.localResult.loss,job.remoteResult.loss) <= 3
-                    && Math.max(job.localResult.rtt,job.remoteResult.rtt) <= 220) {
+                    && Math.max(job.localResult.rtt,job.remoteResult.rtt) <= (peer.voiceRouteSignal && message.emergency === true ? emergencyRtt : 220)) {
                     job.activationPending = true;
+                    job.emergency = peer.voiceRouteSignal && message.emergency === true;
+                    job.stage = 'activating';
                     await this.sendVoice(peer, job);
                     if (!this.current(peer, job)) return;
                     if (job.input && this.send(peer, job, 'activated')) this.activate(peer, job);
-                    else this.failed(peer, job);
+                    else this.failed(peer, job, job.input ? 'signal-unavailable' : 'no-audio-track');
                 } else if (message.action === 'activated' && job.initiator && job.activationPending && !job.active) {
                     this.activate(peer, job);
                 } else if (message.action === 'end') {
-                    if (job.active) this.end(peer, 'returned', false);
-                    else this.failed(peer, job, false);
+                    if (job.active) this.end(peer, 'returned', false, true, 'peer-ended');
+                    else this.failed(peer, job, 'peer-ended', false);
                 }
             } catch {
-                this.failed(peer, job);
+                this.failed(peer, job, 'negotiation-error');
             }
         }
         async decide(peer, job) {
             if (!this.current(peer, job) || !job.initiator || !job.localResult || !job.remoteResult || job.activationPending) return;
             const windows = (peer.voiceLossWindows || []).slice(-3);
             const fresh = windows.length >= 3 && Date.now() - windows.at(-1).at <= 5000 && windows.filter(row => row.loss >= 7).length >= 2;
-            if (!fresh) { this.end(peer, 'unchanged'); return; }
+            if (!fresh) { this.end(peer, 'unchanged', true, true, 'primary-recovered'); return; }
             const primary = { loss:median(windows.map(row => row.loss)), rtt:median(windows.map(row => row.rtt)) };
-            if (!improved(primary, job.localResult, job.remoteResult)) { this.failed(peer, job); return; }
+            const emergency = peer.voiceRouteSignal && primary.loss >= severeLoss;
+            if (!improved(primary, job.localResult, job.remoteResult, emergency)) {
+                const lossTooHigh = Math.max(job.localResult.loss, job.remoteResult.loss) > 3 || primary.loss - job.localResult.loss < 4;
+                this.failed(peer, job, lossTooHigh ? 'loss-too-high' : 'delay-too-high');
+                return;
+            }
             job.activationPending = true;
+            job.emergency = emergency;
+            job.stage = 'activating';
             await this.sendVoice(peer, job);
             if (!this.current(peer, job)) return;
-            if (!job.input || !this.send(peer, job, 'activate')) this.failed(peer, job);
+            if (!job.input || !this.send(peer, job, 'activate', emergency ? { emergency:true } : {})) {
+                this.failed(peer, job, job.input ? 'signal-unavailable' : 'no-audio-track');
+            }
         }
         async sendVoice(peer, job) {
             if (!this.current(peer, job) || !job.transceiver) return;
@@ -272,28 +317,40 @@
         }
         updateTrack(peer) {
             const job = peer.voiceRoute;
-            if (job?.activationPending) return this.sendVoice(peer, job).catch(() => this.failed(peer, job));
+            if (job?.activationPending) return this.sendVoice(peer, job).catch(() => this.failed(peer, job, 'no-audio-track'));
         }
         activate(peer, job) {
             if (!this.current(peer, job) || job.pc.connectionState !== 'connected' || !job.input) {
-                this.failed(peer, job);
+                this.failed(peer, job, job.input ? 'ice-failed' : 'no-audio-track');
                 return;
             }
             clearTimeout(job.deadline);
+            job.stage = 'active';
             job.active = true;
             job.activatedAt = Date.now();
             this.call.emitVoiceTrack(peer, job.input);
-            this.status(peer, 'active', { mode:job.mode, loss:job.localResult.loss, rtt:job.localResult.rtt });
+            this.status(peer, 'active', this.probeDetails(job));
         }
-        failed(peer, job = peer.voiceRoute, notify = true) {
+        probeDetails(job) {
+            const hasRelay = description => / typ relay(?: |\r?$)/m.test(description?.sdp || '');
+            return {
+                mode:job.mode, stage:job.stage, transport:job.transport, local:job.localResult, remote:job.remoteResult,
+                ...(job.mode === 'relay' ? {
+                    localRelay:hasRelay(job.pc.localDescription),
+                    remoteRelay:hasRelay(job.pc.remoteDescription),
+                } : {}),
+            };
+        }
+        failed(peer, job = peer.voiceRoute, reason = 'probe-error', notify = true) {
             if (!job || !this.current(peer, job)) return;
             const windows = peer.voiceLossWindows || [];
-            const retry = job.initiator && !job.active && job.mode === 'direct' && this.iceServers(peer,'relay').length
+            const retry = job.initiator && !job.active && job.retryMode
+                && (job.retryMode === 'direct' || this.iceServers(peer, 'relay').length > 0)
                 && Date.now() - (windows.at(-1)?.at || 0) <= 5000 && windows.slice(-3).filter(row=>row.loss>=7).length >= 2;
-            this.end(peer, job.active ? 'returned' : 'unchanged', notify);
-            if (retry) this.start(peer, 'relay').catch(() => this.failed(peer));
+            this.end(peer, job.active ? 'returned' : 'unchanged', notify, true, reason);
+            if (retry) void this.start(peer, job.retryMode);
         }
-        end(peer, phase = 'returned', notify = true, restore = true) {
+        end(peer, phase = 'returned', notify = true, restore = true, reason) {
             const job = peer.voiceRoute;
             if (!job) return;
             peer.voiceRoute = null;
@@ -302,7 +359,7 @@
             if (notify) this.send(peer, job, 'end');
             job.pc.close();
             if (job.active && restore && peer.incoming?.voice) this.call.emitVoiceTrack(peer, peer.incoming.voice);
-            if (restore) this.status(peer, phase);
+            if (restore) this.status(peer, phase, { ...this.probeDetails(job), reason });
         }
     }
 

@@ -56,3 +56,15 @@ test('voice diagnostics retain only bounded anonymous transport measurements', (
     assert.equal(errorFields(new Error('对方未能进入房间')).reason, 'remote-room-failed');
     assert.equal(errorFields(new Error('对方取消了呼叫')).reason, 'cancelled');
 });
+
+test('voice route diagnostics preserve the failed step and omit connection details', () => {
+    const record = clean({ area:'peer', event:'state', state:'voice-route-unchanged', voiceProbe:{
+        mode:'relay', transport:'signal', stage:'waiting-answer', reason:'timeout',
+        localRelay:true, remoteRelay:false, id:'private-id', sdp:'private-sdp',
+        local:{loss:1.234, rtt:255.23, address:'192.0.2.1'}, remote:{loss:Infinity, rtt:32},
+    } });
+    assert.deepEqual(record.voiceProbe, {
+        mode:'relay', transport:'signal', stage:'waiting-answer', reason:'timeout',
+        localRelay:true, remoteRelay:false, local:{loss:1.23, rtt:255},
+    });
+});

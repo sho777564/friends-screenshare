@@ -2,53 +2,210 @@
 (function(root,factory){const api=factory();if(typeof module==='object'&&module.exports)module.exports=api;else root.FriendsAudio=api;})(typeof window==='object'?window:globalThis,function(){
     'use strict';
     const gainValue=percent=>Math.max(0,Math.min(4,Number(percent)/100||0));
-    class VoicePipeline {
-        constructor(){this.context=null;this.raw=null;this.output=null;this.nodes=[];this.worklet=null;this.mode='off';this.muted=false;}
-        async start(raw,{mode='rnnoise',gain=150}={}){
-            await this.stop();this.raw=raw;
-            const context=new AudioContext({sampleRate:48000,latencyHint:'interactive'});this.context=context;await context.resume();
-            const source=context.createMediaStreamSource(raw), destination=context.createMediaStreamDestination();
-            destination.channelCount=1;destination.channelCountMode='explicit';
-            this.gain=context.createGain();this.gain.gain.value=gainValue(gain);
-            const limiter=context.createDynamicsCompressor();limiter.threshold.value=-1;limiter.knee.value=0;limiter.ratio.value=20;limiter.attack.value=.003;limiter.release.value=.1;
-            this.analyser=context.createAnalyser();this.analyser.fftSize=512;
-            this.nodes=[source,this.gain,limiter,this.analyser,destination];
-            let tail=source;this.mode=mode;this.fallback=false;
-            if(mode==='rnnoise'||mode==='balanced'){
+    function waitForWorklet(node, receive, timeout) {
+        return new Promise((resolve, reject) => {
+            const finish = (error) => {
+                clearTimeout(timer);
+                node.port.onmessage = null;
+                node.onprocessorerror = null;
+                if (error) reject(error); else resolve();
+            };
+            const timer = setTimeout(() => finish(new Error('降噪初始化超时')), timeout);
+            node.onprocessorerror = () => finish(new Error('降噪处理器异常'));
+            node.port.onmessage = async event => {
                 try {
-                    await context.audioWorklet.addModule('noiseSuppressionProcessor.js');
-                    const node=new AudioWorkletNode(context,'noiseSuppressionProcessor',{numberOfInputs:1,numberOfOutputs:1,outputChannelCount:[1],processorOptions:{balanced:mode==='balanced'}});this.worklet=node;
-                    await new Promise((resolve,reject)=>{
-                        const timer=setTimeout(()=>reject(new Error('神经网络降噪初始化超时')),12000);
-                        node.port.onmessage=async({data})=>{
-                            try{
-                                if(data.type==='request-wasm'){
-                                    const response=await fetch('rnnoise.wasm');if(!response.ok)throw new Error('无法加载本地降噪模型');
-                                    const bytes=await response.arrayBuffer();node.port.postMessage({type:'wasm-module',wasmBytes:bytes},[bytes]);
-                                }else if(data.type==='wasm-ready'){clearTimeout(timer);resolve();}
-                                else if(data.type==='wasm-error'){clearTimeout(timer);reject(new Error(data.error));}
-                            }catch(error){clearTimeout(timer);reject(error);}
-                        };
-                        node.onprocessorerror=()=>{clearTimeout(timer);reject(new Error('降噪处理器异常'));};
-                    });
-                    node.port.postMessage({type:'enable',enabled:true});source.connect(node);tail=node;
-                }catch(error){
-                    console.warn(error);this.worklet?.disconnect();this.worklet=null;this.mode='browser';this.fallback=true;
-                    const track=raw.getAudioTracks()[0];await track.applyConstraints({...track.getConstraints(),noiseSuppression:true});
+                    if (await receive(event)) finish();
+                } catch (error) { finish(error); }
+            };
+        });
+    }
+
+    async function createRnNoise(context, mode) {
+        await context.audioWorklet.addModule('noiseSuppressionProcessor.js');
+        const node = new AudioWorkletNode(context, 'noiseSuppressionProcessor', {
+            numberOfInputs:1, numberOfOutputs:1, outputChannelCount:[1], processorOptions:{ balanced:mode === 'balanced' },
+        });
+        try {
+            await waitForWorklet(node, async ({data}) => {
+                if (data.type === 'request-wasm') {
+                    const response = await fetch('rnnoise.wasm');
+                    if (!response.ok) throw new Error('无法加载本地降噪模型');
+                    const bytes = await response.arrayBuffer();
+                    node.port.postMessage({ type:'wasm-module', wasmBytes:bytes }, [bytes]);
+                } else if (data.type === 'wasm-error') throw new Error('轻量降噪初始化失败');
+                return data.type === 'wasm-ready';
+            }, 12000);
+            node.port.postMessage({ type:'enable', enabled:true });
+            return node;
+        } catch (error) {
+            node.port.postMessage({ type:'destroy' });
+            node.disconnect();
+            throw error;
+        }
+    }
+
+    class VoicePipeline {
+        constructor() {
+            this.context = null;
+            this.raw = null;
+            this.output = null;
+            this.mode = 'off';
+            this.muted = false;
+        }
+
+        async start(raw, { mode='rnnoise', gain=150, muted=false, onFallback } = {}) {
+            await this.stop();
+            this.raw = raw;
+            this.fallback = false;
+            const context = new AudioContext({ sampleRate:48000, latencyHint:'interactive' });
+            this.context = context;
+            await context.resume();
+            this.source = context.createMediaStreamSource(raw);
+            this.gain = context.createGain();
+            this.gain.gain.value = gainValue(gain);
+            this.analyser = context.createAnalyser();
+            this.analyser.fftSize = 512;
+            const limiter = context.createDynamicsCompressor();
+            limiter.threshold.value = -1;
+            limiter.knee.value = 0;
+            limiter.ratio.value = 20;
+            limiter.attack.value = .003;
+            limiter.release.value = .1;
+            const destination = context.createMediaStreamDestination();
+            destination.channelCount = 1;
+            destination.channelCountMode = 'explicit';
+            this.gain.connect(limiter);
+            limiter.connect(this.analyser);
+            this.analyser.connect(destination);
+            this.output = destination.stream;
+            this.setMuted(muted);
+
+            const bridge = typeof window === 'object' && window.friendsDesktop?.voiceNoise;
+            if (mode === 'auto' && bridge && context.sampleRate === 48000 && await bridge.available().catch(() => false)) {
+                try {
+                    await this.startAdvanced(context, bridge, onFallback);
+                    return this.output;
+                } catch {
+                    this.fallback = true;
+                    await this.stopAdvanced();
                 }
             }
-            tail.connect(this.gain);this.gain.connect(limiter);limiter.connect(this.analyser);this.analyser.connect(destination);
-            this.output=destination.stream;this.setMuted(false);return this.output;
+            if (mode === 'auto') mode = 'rnnoise';
+            if (mode === 'rnnoise' || mode === 'balanced') await this.startRnNoise(context, mode);
+            else {
+                this.mode = mode;
+                this.setProcessor(null);
+            }
+            if (this.context !== context) throw new Error('麦克风已关闭');
+            return this.output;
         }
-        setGain(value){if(this.gain)this.gain.gain.setTargetAtTime(gainValue(value),this.context.currentTime,.015);}
-        setMuted(value){this.muted=!!value;this.output?.getAudioTracks().forEach(t=>t.enabled=!value);this.raw?.getAudioTracks().forEach(t=>t.enabled=!value);}
-        level(){if(!this.analyser||this.muted)return 0;const a=new Float32Array(this.analyser.fftSize);this.analyser.getFloatTimeDomainData(a);return Math.sqrt(a.reduce((s,v)=>s+v*v,0)/a.length);}
-        async stop(){
-            this.worklet?.port.postMessage({type:'destroy'});try{this.worklet?.disconnect();}catch{}
-            for(const node of this.nodes)try{node.disconnect();}catch{}
-            this.output?.getTracks().forEach(t=>t.stop());
-            if(this.context&&this.context.state!=='closed')await this.context.close();
-            this.context=null;this.output=null;this.raw=null;this.nodes=[];this.worklet=null;this.analyser=null;
+
+        setProcessor(node) {
+            this.source.disconnect();
+            this.worklet?.disconnect();
+            this.worklet = node;
+            if (node) {
+                this.source.connect(node);
+                node.connect(this.gain);
+            } else this.source.connect(this.gain);
+        }
+
+        async startAdvanced(context, bridge, onFallback) {
+            await context.audioWorklet.addModule('voice-denoise-worklet.js');
+            if (this.context !== context) throw new Error('麦克风已关闭');
+            const node = new AudioWorkletNode(context, 'friends-voice-denoise', {
+                numberOfInputs:1, numberOfOutputs:1, outputChannelCount:[1],
+            });
+            const id = crypto.randomUUID();
+            const session = { id, node, bridge };
+            this.advanced = session;
+            const channel = new MessageChannel();
+            const ready = waitForWorklet(node, ({ data }) => {
+                if (data === 'failed') throw new Error('智能降噪启动失败');
+                return data === 'ready';
+            }, 4200);
+            node.port.postMessage('connect', [channel.port1]);
+            window.postMessage({ type:'friends-voice-noise', id }, window.location.origin, [channel.port2]);
+            await ready;
+            if (this.advanced !== session) throw new Error('麦克风已关闭');
+            this.mode = 'advanced';
+            const fallback = () => {
+                if (this.advanced !== session || session.recovering) return;
+                session.recovering = true;
+                this.fallback = true;
+                void this.startRnNoise(context, 'rnnoise').then(async () => {
+                    if (this.advanced !== session) return;
+                    await this.stopAdvanced();
+                    if (this.context === context) onFallback?.(this.mode);
+                }).catch(() => {});
+            };
+            node.port.onmessage = ({ data }) => { if (data === 'failed') fallback(); };
+            node.onprocessorerror = () => {
+                if (this.advanced === session) this.setProcessor(null);
+                fallback();
+            };
+            this.setProcessor(node);
+        }
+
+        async startRnNoise(context, mode) {
+            if (this.context !== context) return;
+            try {
+                const node = await createRnNoise(context, mode);
+                if (this.context !== context) {
+                    node.port.postMessage({ type:'destroy' });
+                    node.disconnect();
+                    return;
+                }
+                this.mode = mode;
+                this.setProcessor(node);
+            } catch {
+                if (this.context !== context) return;
+                this.fallback = true;
+                const track = this.raw.getAudioTracks()[0];
+                this.mode = 'browser';
+                try { await track.applyConstraints({ ...track.getConstraints(), noiseSuppression:true }); }
+                catch { if (this.context === context) this.mode = 'off'; }
+                if (this.context === context) this.setProcessor(null);
+            }
+        }
+
+        async stopAdvanced() {
+            const session = this.advanced;
+            if (!session) return;
+            this.advanced = null;
+            session.node.port.postMessage('stop');
+            session.node.disconnect();
+            await session.bridge.stop(session.id).catch(() => {});
+        }
+
+        setGain(value) { this.gain?.gain.setTargetAtTime(gainValue(value), this.context.currentTime, .015); }
+        setMuted(value) {
+            this.muted = !!value;
+            this.output?.getAudioTracks().forEach(track => { track.enabled = !this.muted; });
+            this.raw?.getAudioTracks().forEach(track => { track.enabled = !this.muted; });
+        }
+        level() {
+            if (!this.analyser || this.muted) return 0;
+            const samples = new Float32Array(this.analyser.fftSize);
+            this.analyser.getFloatTimeDomainData(samples);
+            return Math.sqrt(samples.reduce((sum, value) => sum + value * value, 0) / samples.length);
+        }
+        async stop() {
+            const context = this.context;
+            this.context = null;
+            const pending = this.stopAdvanced();
+            this.worklet?.port.postMessage({ type:'destroy' });
+            this.worklet?.disconnect();
+            this.source?.disconnect();
+            this.output?.getTracks().forEach(track => track.stop());
+            this.raw = null;
+            this.output = null;
+            this.source = null;
+            this.worklet = null;
+            this.analyser = null;
+            this.gain = null;
+            if (context && context.state !== 'closed') await context.close();
+            await pending;
         }
     }
     class OutputMixer {

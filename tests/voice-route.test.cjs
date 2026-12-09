@@ -54,3 +54,55 @@ test('a worse alternate route rolls back after sustained degradation and keeps t
     assert.equal(restored.at(-1), peer.incoming.voice);
     assert.equal(statuses.at(-1).data.phase, 'returned');
 });
+
+test('severe loss starts with TURN over signaling even while the primary data channel is unavailable', () => {
+    const peer = { id:'p', voiceRouteSignal:true, allIce:[{urls:'turn:relay.example.test'}] };
+    const routes = new VoiceRoutes({ peers:new Map([['p',peer]]), canSignal:() => true }, () => []);
+    const starts = [];
+    routes.start = (p, mode, retry) => starts.push([p.id, mode, retry]);
+    for (let i = 0; i < 6; i++) {
+        routes.observe(peer, { ...sample(53, 286), path:'P2P 直连' }, 30000 + i * 2000);
+    }
+    assert.deepEqual(starts, [['p','relay','direct']]);
+});
+
+test('measured high-loss calls accept a clean moderate-delay route within the emergency limit', () => {
+    const primary = { loss:53, rtt:286 };
+    const local = { loss:0, rtt:413 }, remote = { loss:1, rtt:414 };
+    assert.equal(improved(primary, local, remote), false);
+    assert.equal(improved(primary, local, remote, true), true);
+    assert.equal(improved(baseline, local, remote, true), false);
+    assert.equal(improved(primary, local, { loss:6, rtt:320 }, true), false);
+    assert.equal(improved(primary, local, { loss:0, rtt:451 }, true), false);
+});
+
+test('voice negotiation bypasses the primary media queue and retains the old data fallback', async () => {
+    const { Conference } = require('../public/media.js');
+    const call = new Conference({ socketFactory() {} });
+    const outgoing = [], incoming = [];
+    const id = crypto.randomUUID();
+    const peer = { id:'p', voiceRouteSignal:true, voiceRouteCapable:true,
+        channel:{ readyState:'open', send:data => outgoing.push(JSON.parse(data)) } };
+    call.peers.set(peer.id, peer);
+    call.socket = { connected:true, emit:(event, data) => outgoing.push({event,data}) };
+    call.voiceRoutes.receive = async (p, payload) => incoming.push({p,payload});
+    const job = { id };
+    assert.equal(call.voiceRoutes.send(peer, job, 'end'), true);
+    assert.equal(job.transport, 'signal');
+    assert.equal(outgoing[0].event, 'relaySDP');
+    await call.receiveDescription({ ...outgoing[0].data });
+    assert.deepEqual(incoming, [{ p:peer, payload:{id, action:'end', type:'voice-route'} }]);
+    assert.equal(peer.queue, undefined);
+
+    call.socket.connected = false;
+    assert.equal(call.voiceRoutes.send(peer, job, 'end'), true);
+    assert.equal(job.transport, 'data');
+    assert.deepEqual(outgoing.at(-1), { id, action:'end', type:'voice-route' });
+
+    peer.voiceRouteSignal = false;
+    call.socket.connected = true;
+    assert.equal(call.voiceRoutes.send(peer, job, 'end'), true);
+    assert.equal(job.transport, 'data');
+    await call.receiveDescription({ ...outgoing[0].data });
+    assert.equal(incoming.length, 1);
+});

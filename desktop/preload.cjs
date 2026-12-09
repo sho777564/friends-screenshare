@@ -1,6 +1,15 @@
 'use strict';
 const {contextBridge,ipcRenderer,webUtils}=require('electron');
+window.addEventListener('message', event => {
+    if (event.source !== window || event.origin !== location.origin || event.data?.type !== 'friends-voice-noise'
+        || typeof event.data.id !== 'string' || event.ports.length !== 1) return;
+    ipcRenderer.postMessage('voice-noise:connect', event.data.id, event.ports);
+});
 contextBridge.exposeInMainWorld('friendsDesktop',{
+    voiceNoise: {
+        available: () => ipcRenderer.invoke('voice-noise:available'),
+        stop: id => ipcRenderer.invoke('voice-noise:stop', id),
+    },
     info:()=>ipcRenderer.invoke('desktop:info'),
     shareLogs: {
         write: entries => ipcRenderer.invoke('share-logs:write', entries),

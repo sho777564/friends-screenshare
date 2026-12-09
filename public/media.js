@@ -8,6 +8,7 @@
 })(typeof window === 'object' ? window : globalThis, function (voiceModule) {
     'use strict';
     const SIGNAL = 'https://p2p.mirotalk.com';
+    const VOICE_ROUTE_DESCRIPTION = 'friends-voice-route-v2';
     const KINDS = ['voice', 'sound', 'screen'];
     const MAX_PARTICIPANTS=4;
     const stableIdentity = value => typeof value === 'string' &&
@@ -327,7 +328,9 @@
                 this.log('信令已连接，正在加入房间…');
                 socket.emit('join', {
                     channel: room, channel_password: '', peer_uuid: this.uuid, peer_name: this.name,
-                    peer_avatar: '', peer_info: { friends_client: '2.5.0', extras: { friends_room_identity: this.uuid } }, peer_video: false, peer_audio: true,
+                    peer_avatar: '', peer_info: { friends_client: '2.5.0', extras: {
+                        friends_room_identity: this.uuid, friends_voice_route_signal: this.voiceRoutes ? 2 : 0,
+                    } }, peer_video: false, peer_audio: true,
                     peer_video_status: false, peer_audio_status: !!this.tracks.voice?.enabled,
                     peer_screen_status: !!this.tracks.screen, peer_hand_status: false,
                     peer_rec_status: false, peer_privacy_status: false, userAgent: navigator.userAgent,
@@ -394,6 +397,7 @@
                 polite: !config.should_create_offer, makingOffer: false, ignoreOffer: false,
                 settingAnswer: false, ice: [], incoming: {}, tx: {}, queue: Promise.resolve(),allIce,wantsIceRestart:false,
                 videoBudget: new VideoBudget(), recoveryAttempts: 0,
+                voiceRouteSignal: config.peers?.[id]?.extras?.friends_voice_route_signal === 2,
             };
             this.peers.set(id, p);
             for(const other of this.peers.values())if(other!==p)this.applySenderQuality(other).catch(error=>this.fail(error));
@@ -649,7 +653,8 @@
                 if (this.peers.get(p.id) !== p) return;
                 channel.send(JSON.stringify({
                     type: 'hello', version: '2.5.0', identity: this.uuid,
-                    screenFeedback: 1, participants: MAX_PARTICIPANTS, control: 2, chatImage: 1, friendRequests: 1, voiceRoute: this.voiceRoutes ? 1 : 0,
+                    screenFeedback: 1, participants: MAX_PARTICIPANTS, control: 2, chatImage: 1, friendRequests: 1,
+                    voiceRoute: this.voiceRoutes ? 1 : 0, voiceRouteSignal: this.voiceRoutes ? 2 : 0,
                 }));
                 this.emit('dataready', { id: p.id });
             };
@@ -665,6 +670,7 @@
                     p.chatImage = data.chatImage === 1;
                     p.friendRequests = data.friendRequests === 1;
                     p.voiceRouteCapable = data.voiceRoute === 1;
+                    p.voiceRouteSignal ||= data.voiceRouteSignal === 2;
                     // Older clients provide their room identity only over the data channel.
                     p.identity ||= stableIdentity(data.identity);
                     if (p.identity && !this.keepLatestPeer(p)) return;
@@ -673,7 +679,7 @@
                     && Number.isFinite(data.height) && data.height > 0 && data.height <= 16384) {
                     p.delivered = { fps:data.fps, height:data.height, at:Date.now() };
                 } else if (data.type === 'voice-route') {
-                    void this.voiceRoutes?.receive(p, data).catch(() => this.voiceRoutes?.failed(p));
+                    void this.voiceRoutes?.receive(p, data).catch(() => this.voiceRoutes?.failed(p, undefined, 'negotiation-error'));
                 } else if (data.type === 'peer-leaving') {
                     if (this.peers.get(p.id) === p) this.removePeer(p.id);
                 } else if (data.type === 'viewer' && typeof data.video === 'boolean') {
@@ -715,6 +721,11 @@
                 return false;
             }
         }
+        sendVoiceRouteSignal(p, payload) {
+            if (!p.voiceRouteSignal || !this.canSignal(p)) return false;
+            this.socket.emit('relaySDP', { peer_id:p.id, session_description:{ type:VOICE_ROUTE_DESCRIPTION, payload } });
+            return true;
+        }
         openImageChannel(id) {
             const peer = this.peers.get(id);
             if (!peer?.chatImage || peer.channel?.readyState !== 'open') {
@@ -752,6 +763,11 @@
         receiveDescription({ peer_id, session_description }) {
             const p = this.peers.get(peer_id);
             if (!p) return Promise.resolve();
+            if (session_description?.type === VOICE_ROUTE_DESCRIPTION) {
+                if (!p.voiceRouteSignal || session_description.payload?.type !== 'voice-route') return Promise.resolve();
+                return this.voiceRoutes?.receive(p, session_description.payload)
+                    .catch(() => this.voiceRoutes?.failed(p, undefined, 'negotiation-error')) ?? Promise.resolve();
+            }
             p.queue = p.queue.catch(() => {}).then(async () => {
                 const pc = p.pc, d = session_description;
                 if (p.retiring || this.peers.get(peer_id) !== p || !d || !['offer', 'answer'].includes(d.type)) return;

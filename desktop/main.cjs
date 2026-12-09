@@ -1,5 +1,5 @@
 'use strict';
-const {app,BrowserWindow,session,ipcMain,desktopCapturer,globalShortcut,clipboard,dialog,shell,screen,Notification,net,Menu,Tray,safeStorage} = require('electron');
+const {app,BrowserWindow,session,ipcMain,desktopCapturer,globalShortcut,clipboard,dialog,shell,screen,Notification,net,Menu,Tray,safeStorage,utilityProcess} = require('electron');
 const path = require('node:path'), fs = require('node:fs');
 const {roomFromArgs}=require('./links.cjs');
 const { ShareLogs } = require('./share-logs.cjs');
@@ -53,6 +53,8 @@ app.whenReady().then(async()=>{
     await recordDiagnostic({area:'application',event:'start'});
     try { server=await require('../server.cjs')(localPreview?3048:phoneDiagnostics?3039:uiDiagnostics?3038:videoDiagnostics?3037:multiDiagnostics?3036:fileDiagnostics?3033:3023); } catch(error){await recordDiagnostic({area:'application',event:'error',...errorFields(error)});dialog.showErrorBox('同屏无法启动','本地端口已被占用。请先关闭另一个版本，原程序不会被强制停止。\n'+error.message);app.quit();return;}
     const ses=session.defaultSession;
+    const voiceDenoise = require('./voice-denoise.cjs').attachVoiceDenoiser({ ipcMain, trusted, utilityProcess });
+    app.on('will-quit', () => voiceDenoise.stop());
     if(!localPreview&&!diagnostics&&!autoDiagnostics&&!videoDiagnostics&&!fileDiagnostics&&!multiDiagnostics&&!uiDiagnostics&&!phoneDiagnostics)app.setAsDefaultProtocolClient('friends-screen',process.execPath,[app.getAppPath()]);
     require('./file-ipc.cjs')({ipcMain,guarded,dialog,shell,app,window:()=>mainWindow,testMode:fileDiagnostics||multiDiagnostics});
     require('./profile-backup.cjs')({ipcMain,guarded,dialog,safeStorage,app,window:()=>mainWindow});
@@ -219,15 +221,16 @@ app.whenReady().then(async()=>{
             console.warn('Could not create tray icon', error);
         }
     }
-    mainWindow.webContents.on('did-navigate', () => { void shareLogs.finishAll('navigation'); });
+    mainWindow.webContents.on('did-navigate', () => { voiceDenoise.stop(); void shareLogs.finishAll('navigation'); });
     mainWindow.webContents.on('did-fail-load', (event,code,message,url,mainFrame) => {
         if(mainFrame&&code!==-3)void recordDiagnostic({area:'renderer',event:'error',exitCode:code});
     });
     mainWindow.webContents.on('render-process-gone', (event,details) => {
+        voiceDenoise.stop();
         void recordDiagnostic({area:'renderer',event:'error',state:details.reason,exitCode:details.exitCode});
         void shareLogs.finishAll('renderer-exit');
     });
-    mainWindow.on('closed', () => { void shareLogs.finishAll('window-closed'); });
+    mainWindow.on('closed', () => { voiceDenoise.stop(); void shareLogs.finishAll('window-closed'); });
     remoteBridge.bind(mainWindow);
     audioHotkeys(true);
     void recordDiagnostic({area:'application',event:'ready'});

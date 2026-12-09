@@ -5,9 +5,14 @@ const cards=new Map(), peerState=new Map();
 const peerVolumes = new FriendsPeerAudio.Preferences(localStorage, () => toast('音量记忆保存失败，请检查可用空间。'));
 const volumeWidgets = new Map();
 let miniPeer = null;
-const initial={micGain:150,master:100,noiseMode:'rnnoise',aec:true,autoGain:false,inputMode:'voice',shareAudioDefault:true,quality:'1920,1080,60,12',bitrate:12,mode:'balanced',codec:'auto',adaptive:true,input:'',output:''};
+const initial={micGain:150,master:100,noiseMode:'auto',aec:true,autoGain:false,inputMode:'voice',shareAudioDefault:true,quality:'1920,1080,60,12',bitrate:12,mode:'balanced',codec:'auto',adaptive:true,input:'',output:''};
 let saved={};try{saved=JSON.parse(localStorage.getItem('friendsV2Settings')||'{}');}catch{}
 const settings={...initial,...saved};
+if (!localStorage.getItem('friendsVoiceNoiseProfile')) {
+    if (settings.noiseMode === 'rnnoise') settings.noiseMode = 'auto';
+    localStorage.setItem('friendsVoiceNoiseProfile', '1');
+    localStorage.setItem('friendsV2Settings', JSON.stringify(settings));
+}
 let changedVideoPreset = false;
 if (!localStorage.getItem('friends25VideoPreset')) {
     if (typeof settings.quality === 'string' && settings.quality.startsWith('2560,1440')) {
@@ -355,7 +360,7 @@ async function acquireMic(socket=call.socket){
     microphoneRequest=request;
     try {
         await request.promise;
-        if(call.socket===socket&&rawMic)diagnostic('microphone','ready',null,{attempt});
+        if(call.socket===socket&&rawMic)diagnostic('microphone','ready',null,{attempt,noiseMode:voice.mode});
     } catch(error){ diagnostic('microphone','error',error,{attempt});throw error; }
     finally { if(microphoneRequest===request)microphoneRequest=null; }
 }
@@ -366,15 +371,26 @@ async function openRoomMic(socket){
     const next=await navigator.mediaDevices.getUserMedia({audio:constraints,video:false}),previous=rawMic;
     if(!current()){next.getTracks().forEach(track=>track.stop());return;}
     try{
-        const output=await voice.start(next,{mode:settings.noiseMode,gain:settings.micGain});
+        const updateNoiseStatus = mode => {
+            const { echoCancellation } = next.getAudioTracks()[0].getSettings();
+            const label = { advanced:'智能降噪', rnnoise:'轻量降噪', balanced:'均衡降噪', browser:'标准降噪', off:'关闭' }[mode];
+            $('aecStatus').textContent = '麦克风回声消除：' + (echoCancellation ? '已开启' : '未确认开启') + '。降噪：' + label + '。';
+            return label;
+        };
+        const reportNoiseFallback = mode => {
+            if (!current()) return;
+            diagnostic('microphone', 'fallback', null, { attempt:roomAttempt, noiseMode:mode });
+            toast('麦克风降噪已切换为' + updateNoiseStatus(mode) + '。');
+        };
+        const output = await voice.start(next, {
+            mode:settings.noiseMode, gain:settings.micGain, muted:effectiveMuted(), onFallback:reportNoiseFallback,
+        });
         if(!current()){next.getTracks().forEach(track=>track.stop());await voice.stop();return;}
         rawMic=next;
         await call.setTrack('voice',output.getAudioTracks()[0],output);previous?.getTracks().forEach(t=>t.stop());
         if(!current())return;
-        const actual=next.getAudioTracks()[0].getSettings();
-        const noiseLabel = { rnnoise:'RNNoise 神经网络', balanced:'均衡降噪', browser:'标准降噪', off:'关闭' }[voice.mode];
-        $('aecStatus').textContent='麦克风回声消除：'+(actual.echoCancellation?'已开启':'未确认开启')+'；降噪：'+noiseLabel+'。共享声音独立传输。';
-        if(voice.fallback)toast('增强降噪初始化失败，已退回标准降噪；共享声音不受影响。');
+        updateNoiseStatus(voice.mode);
+        if (voice.fallback) reportNoiseFallback(voice.mode);
         await enumerate();if(current())applyMute();
     }catch(error){
         next.getTracks().forEach(t=>t.stop());previous?.getTracks().forEach(t=>t.stop());
@@ -739,7 +755,7 @@ call.addEventListener('peerleft', ({ detail }) => {
 call.addEventListener('voice-route-state', ({detail}) => {
     const state = {checking:'voice-route-checking', active:'voice-route-active', unchanged:'voice-route-unchanged',
         returned:'voice-route-returned', 'direct-restored':'voice-route-returned'}[detail.phase];
-    if(state)diagnostic('peer','state',null,{attempt:roomAttempt,state});
+    if (state) diagnostic('peer', 'state', null, { attempt:roomAttempt, state, voiceProbe:detail });
 });
 call.addEventListener('route-result', ({detail}) => shareLog.peerEvent(detail.id, 'route-result', {
     status:detail.status, before:detail.before, after:detail.after
@@ -909,7 +925,15 @@ setInterval(async()=>{
                 line.textContent = {
                     checking:'语音丢包偏高，正在检查备用线路',
                     active:'语音已切到更稳的线路' + (peer.voiceRoute ? ' · ' + peer.voiceRoute.path + ' · ' + fmt(peer.voiceRoute.rttMs) + ' ms' : ''),
-                    unchanged:'备用线路没有改善，继续使用原线路',
+                    unchanged:({
+                        timeout:'备用语音线路检测超时',
+                        'no-relay':'当前没有可用的备用中转服务',
+                        'ice-failed':'备用语音线路连接失败',
+                        'signal-unavailable':'备用线路暂时联系不上对方',
+                        'loss-too-high':'备用语音线路丢包仍然偏高',
+                        'delay-too-high':'备用语音线路延迟过高',
+                        'primary-recovered':'语音线路已恢复',
+                    })[voiceStatus.reason] || '继续使用原语音线路',
                     returned:'语音已回到原线路',
                     'direct-restored':'原线路已恢复，语音已切回',
                 }[voiceStatus.phase];
