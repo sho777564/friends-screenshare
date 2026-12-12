@@ -32,27 +32,45 @@
     class Phone extends EventTarget {
         static async create(options) {
             const phone = new Phone(options);
-            let stored;
-            try { stored = JSON.parse(options.storage.getItem('friendsPhoneIdentity') || 'null'); } catch {}
-            try {
-                if (!stored || stored.id !== options.identity || !UUID.test(stored.inbox)) throw new Error('new identity');
-                phone.privateKey = await crypto.subtle.importKey('jwk', stored.privateKey, {name:'ECDSA',namedCurve:'P-256'}, false, ['sign']);
-                phone.self = readContact(contactCode({v:1,id:stored.id,inbox:stored.inbox,name:phone.getName(),key:stored.key}));
-            } catch {
+            const rawIdentity = options.storage.getItem('friendsPhoneIdentity');
+            if (rawIdentity != null) {
+                try {
+                    const stored = JSON.parse(rawIdentity);
+                    if (stored.id !== options.identity || stored.privateKey.x !== stored.key.x ||
+                        stored.privateKey.y !== stored.key.y) throw new Error('identity mismatch');
+                    phone.privateKey = await crypto.subtle.importKey('jwk', stored.privateKey, {name:'ECDSA',namedCurve:'P-256'}, false, ['sign']);
+                    phone.self = readContact(contactCode({v:1,id:stored.id,inbox:stored.inbox,name:phone.getName(),key:stored.key}));
+                } catch {
+                    throw new Error('好友身份读取失败，原数据已保留。请在设置的「关于与更新」恢复升级前配置。');
+                }
+            } else {
                 const keys = await crypto.subtle.generateKey({name:'ECDSA',namedCurve:'P-256'}, true, ['sign','verify']);
                 phone.privateKey = keys.privateKey;
                 const key = await crypto.subtle.exportKey('jwk',keys.publicKey);
                 phone.self = readContact(contactCode({v:1,id:options.identity,inbox:crypto.randomUUID(),name:phone.getName(),key}));
                 options.storage.setItem('friendsPhoneIdentity',JSON.stringify({...phone.self,privateKey:await crypto.subtle.exportKey('jwk',keys.privateKey)}));
             }
-            try {
-                const contacts = JSON.parse(options.storage.getItem('friendsPhoneContacts') || '[]');
-                for (const value of contacts.slice(0,16)) {
+            const raw = options.storage.getItem('friendsPhoneContacts');
+            let rows;
+            try { rows = JSON.parse(raw ?? '[]'); } catch {}
+            phone.recoveredContacts = !Array.isArray(rows);
+            for (const value of Array.isArray(rows) ? rows : []) {
+                try {
                     const contact = readContact(contactCode(value));
+                    if (contact.id === phone.self.id || phone.contacts.has(contact.id) || phone.contacts.size >= 16) {
+                        phone.recoveredContacts = true;
+                        continue;
+                    }
+                    await phone.publicKey(contact);
                     if (typeof value.originalName === 'string') contact.originalName = name(value.originalName);
-                    if (contact.id !== phone.self.id) phone.contacts.set(contact.id,contact);
-                }
-            } catch {}
+                    phone.contacts.set(contact.id, contact);
+                } catch { phone.recoveredContacts = true; }
+            }
+            if (phone.recoveredContacts) {
+                // Never replace the original if the snapshot cannot be stored.
+                options.storage.setItem('friendsPhoneContactsRecovery', raw);
+                phone.saveContacts();
+            }
             return phone;
         }
         constructor({storage,identity,socketFactory,getName=()=> '同学',context=()=>({room:null,members:1}),join=async()=>{},timeout=45000}) {
@@ -120,7 +138,10 @@
         }
         async remove(id) {
             if (this.pending?.friend.id===id) await this.cancel();
-            this.contacts.delete(id);this.saveContacts();
+            const prior = this.contacts.get(id);
+            this.contacts.delete(id);
+            try { this.saveContacts(); }
+            catch (error) { if (prior) this.contacts.set(id, prior); throw error; }
             this.stop();this.start();
         }
         online(id) { return this.connected && [...this.peers.values()].some(peer=>peer.id===id); }

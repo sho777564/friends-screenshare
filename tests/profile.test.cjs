@@ -37,6 +37,8 @@ test('upgrade recovery restores the old signed identity and saved volume from a 
     await original.add(friend.code(),'旧备注');
     const before=capture(saved,true);
     await makePhone(cleared,'同学');
+    cleared.setItem('friendsPhoneContacts','[null]');
+    cleared.setItem('friendsPhoneIdentity','{');
     assert.equal(restore(cleared,before,true),1);
     const reopened=await Phone.create({storage:cleared,identity:cleared.getItem('friendsClientIdentity'),getName:()=> '同学'});
     assert.equal(reopened.code(),original.code());

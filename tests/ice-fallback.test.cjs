@@ -29,3 +29,25 @@ test('poor-route recovery ignores isolated loss, idle shares and high RTT alone 
     for (let i=0; i<60; i++) await tick(12);
     assert.equal(f.get().restarts, 1);
 });
+
+test('low latency does not hide persistent screen loss or freezes backed by network evidence',async()=>{
+    for(const metrics of [{loss:9},{loss:5,fps:9},{loss:2,freezeMs:520},{loss:0,freezeMs:510,jitterMs:75}]){
+        const f=fixture({ice:'connected'});
+        f.p.pc.connectionState='connected';
+        const screen={kind:'screen',direction:'receive',bitrate:580000,intervalPackets:90,
+            lossMeasured:true,fps:30,freezeMs:0,...metrics};
+        for(let i=0;i<40;i++)await f.call.checkScreenRoute(f.p,{rttMs:42,media:[screen]},i*2000);
+        assert.equal(f.get().restarts,1);
+    }
+});
+
+test('quiet desktop, local freezes, missing data and tiny samples cannot force route probing',async()=>{
+    const f=fixture({ice:'connected'});
+    f.p.pc.connectionState='connected';
+    for(const metrics of [{fps:2},{freezeMs:720},{loss:100,intervalPackets:2},{loss:10,lossMeasured:false}]){
+        const screen={kind:'screen',direction:'receive',bitrate:160000,intervalPackets:80,
+            lossMeasured:true,loss:0,fps:30,freezeMs:0,...metrics};
+        for(let i=0;i<24;i++)await f.call.checkScreenRoute(f.p,{rttMs:44,media:[screen]},i*2000);
+    }
+    assert.equal(f.get().restarts,0);
+});

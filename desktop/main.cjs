@@ -1,5 +1,5 @@
 'use strict';
-const {app,BrowserWindow,session,ipcMain,desktopCapturer,globalShortcut,clipboard,dialog,shell,screen,Notification,net,Menu,Tray,safeStorage,utilityProcess} = require('electron');
+const {app,powerMonitor,BrowserWindow,session,ipcMain,desktopCapturer,globalShortcut,clipboard,dialog,shell,screen,Notification,net,Menu,Tray,safeStorage,utilityProcess} = require('electron');
 const path = require('node:path'), fs = require('node:fs');
 const {roomFromArgs}=require('./links.cjs');
 const { ShareLogs } = require('./share-logs.cjs');
@@ -61,7 +61,9 @@ app.whenReady().then(async()=>{
     const updates = new Updates({appRoot:path.resolve(__dirname,'..'),version:app.getVersion(),
         publicKey:fs.readFileSync(path.join(__dirname,'update-public-key.pem'),'utf8'),fetch:(url,options)=>net.fetch(url,options),
         notify:status=>{
-            if(status.state==='error')void recordDiagnostic({area:'update',event:'error',...errorFields(status.message)});
+            if(status.state==='error'||status.phase==='install')void recordDiagnostic({area:'update',event:'error',phase:status.phase,...errorFields(status.message)});
+            if(status.retry)void recordDiagnostic({area:'update',event:'fallback',phase:status.state==='checking'?'check':'download',attempt:status.retry});
+            if(status.state==='installing')void recordDiagnostic({area:'update',event:'start',phase:'install'});
             if(mainWindow&&!mainWindow.isDestroyed())mainWindow.webContents.send('desktop:update',status);
         }});
     ipcMain.handle('diagnostics:record',guarded((event,record)=>recordDiagnostic(record)));
@@ -75,6 +77,16 @@ app.whenReady().then(async()=>{
         await fs.promises.writeFile(destination.filePath,JSON.stringify(report,null,2)+'\n','utf8');
         return true;
     }));
+    let booted=false;
+    ipcMain.handle('updates:booted',guarded(async()=>{
+        if(booted||ORIGIN!=='http://localhost:3023'||fixture||autoDiagnostics||diagnostics)return;
+        booted=true;
+        void recordDiagnostic({area:'update',event:'ready',phase:'boot'});
+        await updates.cleanAfterBoot().catch(error=>recordDiagnostic({area:'update',event:'error',phase:'cleanup',...errorFields(error)}));
+    }));
+    powerMonitor.on('resume',()=>{
+        if(mainWindow&&!mainWindow.isDestroyed())mainWindow.webContents.send('desktop:resume');
+    });
     ipcMain.handle('updates:status',guarded(()=>updates.snapshot()));
     ipcMain.handle('updates:configure',guarded((event,url)=>updates.configure(url)));
     ipcMain.handle('updates:check',guarded(()=>updates.check()));
@@ -84,7 +96,7 @@ app.whenReady().then(async()=>{
         return result.canceled?updates.status:updates.local(result.filePaths[0]);
     }));
     ipcMain.handle('updates:install',guarded(()=>updates.install(()=>app.quit())));
-    const logDirectory = path.join(__dirname, '..', '.run', multiDiagnostics ? 'share-logs-test' : 'share-logs');
+    const logDirectory = path.join(__dirname, '..', '.run', multiDiagnostics || uiDiagnostics || localPreview ? 'share-logs-test' : 'share-logs');
     const shareLogs = new ShareLogs(logDirectory, app.getVersion());
     let closingLogs = false;
     ipcMain.handle('share-logs:write', guarded((event, entries) => {

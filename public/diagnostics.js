@@ -48,7 +48,7 @@
         rttMs: 60000, jitterMs: 60000, jitterBufferMs: 60000,
         receiveLossPct: 100, sendLossPct: 100, concealedSamples: 4800000,
     };
-    const sources = new Set(['app.js', 'phone-ui.js', 'phone.js', 'media.js', 'audio.js', 'files.js', 'file-ui.js',
+    const sources = new Set(['app.js', 'stage-ui.js', 'room-chat.js', 'preferences.js', 'phone-ui.js', 'phone.js', 'media.js', 'audio.js', 'files.js', 'file-ui.js',
         'remote.js', 'remote-ui.js', 'update-ui.js', 'share-log.js', 'main.cjs', 'updates.cjs', 'remote-ipc.cjs',
         'file-ipc.cjs', 'file-store.cjs', 'server.cjs', 'share-logs.cjs']);
     const locationPattern = /(?:[\\/]|^)([\w.-]+\.(?:js|cjs)):(\d{1,6}):(\d{1,6})(?=[)\s]|$)/g;
@@ -88,6 +88,7 @@
     function clean(record) {
         if (!record || !areas.has(record.area) || !events.has(record.event)) return null;
         const entry = { area: record.area, event: record.event };
+        if(record.area==='update' && ['check','download','verify','install','boot','cleanup'].includes(record.phase))entry.phase=record.phase;
         if (modes.has(record.mode)) entry.mode = record.mode;
         if (record.area === 'microphone' && noiseModes.has(record.noiseMode)) entry.noiseMode = record.noiseMode;
         if (states.has(record.state)) entry.state = record.state;

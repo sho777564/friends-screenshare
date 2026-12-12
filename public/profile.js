@@ -55,7 +55,7 @@
 
     function restore(storage,source,local=false){
         const backup=normalize(source,local);
-        const existing=capture(storage);
+        const existing=local ? null : capture(storage);
         const id=backup.identity?.id||storage.getItem('friendsClientIdentity');
         const contacts=new Map((local?[]:existing.contacts).map(entry=>[entry.id,entry]));
         for(const entry of backup.contacts) if(entry.id!==id&&!contacts.has(entry.id)) contacts.set(entry.id,entry);

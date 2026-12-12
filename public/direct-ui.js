@@ -4,6 +4,13 @@ let activeDirect=null;
 const directDrafts=new Map();
 const directInput=$('directInput');
 const directMessages=$('directMessages');
+let composingDirect=false;
+directInput.addEventListener('compositionstart',()=>{composingDirect=true;});
+directInput.addEventListener('compositionend',()=>{composingDirect=false;});
+function directBusy(){
+    return composingDirect || !!directController?.sends?.size || !!directInput.value ||
+        [...directDrafts.values()].some(Boolean);
+}
 const directTime=new Intl.DateTimeFormat('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'});
 
 function updateDirectBadges(){
@@ -46,8 +53,9 @@ function openDirectConversation(id){
     activeDirect=id;
     $('chatSection').hidden=true;
     $('directSection').hidden=false;
-    setSidebar(true);
+    setSidebar(true,'messages');
     directInput.value=directDrafts.get(id)||'';
+    directDrafts.delete(id);
     renderDirect(true);
     directInput.focus();
     readActiveDirect();
@@ -59,7 +67,7 @@ function readActiveDirect(){
 }
 window.addEventListener('focus',readActiveDirect);
 $('directSection').addEventListener('pointerdown',readActiveDirect);
-$('closeDirect').onclick=()=>{closeDirectConversation();$('chatInput').focus();};
+$('closeDirect').onclick=()=>{closeDirectConversation();if(joined)openRoomChat();else setSidebar(false);};
 
 function syncDirectComposer(){
     const online=activeDirect&&directController.phone.online(activeDirect);
@@ -70,7 +78,7 @@ directInput.oninput=syncDirectComposer;
 function renderDirect(scrollToEnd=false){
     const phone=directController.phone;
     const contact=phone.contacts.get(activeDirect);
-    if(!contact){closeDirectConversation();return;}
+    if(!contact){$('closeDirect').click();return;}
     $('directTitle').textContent=contact.name;
     const online=phone.online(activeDirect);
     $('directStatus').textContent=online?'在线 · 私信':'暂不在线 · 私信';
@@ -125,7 +133,7 @@ $('directForm').onsubmit=event=>{
     event.preventDefault();
     const id=activeDirect;
     const text=directInput.value.trim();
-    if(!id||!text||!directController.phone.online(id))return;
+    if(composingDirect||restartForUpdate||!id||!text||!directController.phone.online(id))return;
     directInput.value='';
     syncDirectComposer();
     void run(async()=>{

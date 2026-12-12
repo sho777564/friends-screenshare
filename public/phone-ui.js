@@ -95,7 +95,14 @@ function renderPhone() {
         dial.onclick=()=>run(()=>phone.dial(contact.id),'phone');
         const remove=document.createElement('button');remove.textContent='×';remove.title='移除 '+contact.name;remove.className='phone-remove';
         remove.setAttribute('aria-label',remove.title);dial.setAttribute('aria-label',dial.title);
-        remove.disabled=!!phone.pending;remove.onclick=()=>run(()=>phone.remove(contact.id));
+        remove.disabled=!!phone.pending;remove.onclick=()=>run(async()=>{
+            const id=contact.id;
+            if((activeDirect===id && directInput.value)||directDrafts.get(id)||
+                [...(directController?.sends.values()||[])].some(task=>task.id===id)){
+                return toast('请先处理与这位好友的私信草稿或等待消息发送完成。');
+            }
+            await phone.remove(id);
+        });
         row.append(avatar,label,dial,remove);$('phoneContacts').append(row);
     }
     updateDirectBadges();
@@ -216,7 +223,11 @@ async function startPhone() {
         phoneController.addEventListener('outcome',({detail})=>diagnostic('phone','outcome',null,detail));
         if(!restartForUpdate)phoneController.start();
         renderPhone();
-    } catch(error){reportError('phone',error,'呼叫初始化失败');}
+        if(phoneController.recoveredContacts)toast('已保留可读取的好友并备份原名单。若有缺失，请到「关于与更新」恢复升级前配置。',true);
+    } catch(error){
+        renderPhone();
+        reportError('phone',error,error.message?.startsWith('好友身份') ? error.message : '呼叫初始化失败，原数据已保留。请检查本机存储。');
+    }
 }
 if(native&&location.pathname==='/')void startPhone();
 else { $('phoneAdd').disabled=true;$('phoneCopy').disabled=true; }

@@ -228,6 +228,7 @@
         deafen(value){this.deafened=!!value;for(const entry of this.entries.values())this.apply(entry);}
         masterVolume(value){this.master=gainValue(value);for(const entry of this.entries.values())this.apply(entry);}
         async sink(id){const context=await this.ready();if(context.setSinkId)await context.setSinkId(id||'');else if(id)throw new Error('当前音频引擎不能选择输出设备');}
+        forget(key){this.remove(key);this.levels.delete(key);}
         remove(key){const entry=this.entries.get(key);if(!entry)return;entry.source.disconnect();entry.gain.disconnect();entry.audio.pause();entry.audio.srcObject=null;entry.audio.remove();this.entries.delete(key);}
         async stop(){for(const key of [...this.entries.keys()])this.remove(key);this.levels.clear();this.deafened=false;if(this.context&&this.context.state!=='closed')await this.context.close();this.context=null;}
     }

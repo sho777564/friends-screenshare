@@ -66,7 +66,9 @@ function appendMessage(name, text, time = Date.now(), own = false, image = null)
         }
     }
     chatHistory.append(message);
+    while(chatHistory.childElementCount>500)chatHistory.firstElementChild.remove();
     if (follow) chatHistory.scrollTop = chatHistory.scrollHeight;
+    return message;
 }
 
 function syncSendButton() {
@@ -149,6 +151,12 @@ imageViewer.addEventListener('close', () => $('chatImageFull').removeAttribute('
 chatInput.addEventListener('input', syncSendButton);
 
 let confirmingComposition = false;
+let composingChat = false;
+chatInput.addEventListener('compositionstart', () => { composingChat = true; });
+chatInput.addEventListener('compositionend', () => { composingChat = false; });
+function chatBusy() {
+    return composingChat || confirmingComposition || !!chatInput.value || !!draftImage || checkingImage || sendingImage;
+}
 chatInput.addEventListener('keydown', event => {
     if (event.key === 'Enter' && (event.isComposing || event.keyCode === 229)) {
         confirmingComposition = true;
@@ -157,7 +165,8 @@ chatInput.addEventListener('keydown', event => {
 });
 
 async function sendChatImage(image, text, time) {
-    const connected = [...call.peers.values()].filter(peer => peer.channel?.readyState === 'open');
+    const recipients = [...call.peers.values()].filter(peer=>!peer.retiring);
+    const connected = recipients.filter(peer => peer.channel?.readyState === 'open');
     const supported = connected.filter(peer => peer.chatImage);
     if (!supported.length) {
         toast(connected.length ? '朋友需要更新同屏才能接收图片。' : '朋友尚未连接，请稍后再发送图片。');
@@ -177,10 +186,14 @@ async function sendChatImage(image, text, time) {
         if (session !== chatSession) return;
         const sent = results.filter(result => result.status === 'fulfilled').length;
         if (!sent) return toast('图片没有发出，请检查连接后重试。');
-        appendMessage(call.name, text, time, true, image);
+        const receipt=document.createElement('small');
+        receipt.className='delivery-status';
+        receipt.textContent='已送达 '+sent+'/'+recipients.length;
+        appendMessage(call.name, text, time, true, image).append(receipt);
+        chatHistory.scrollTop=chatHistory.scrollHeight;
         showDraft();
         if (chatInput.value.trim() === text) chatInput.value = '';
-        if (sent < connected.length) toast('图片已发给 ' + sent + ' 人，部分成员未收到。');
+        if (sent < recipients.length) toast('图片已发给 ' + sent + ' 人，部分成员未收到。');
     } finally {
         if (session === chatSession) {
             sendingImage = false;
@@ -189,6 +202,9 @@ async function sendChatImage(image, text, time) {
     }
 }
 
+const roomChat = new FriendsRoomChat.RoomChat(call, (id,name,text,time) =>
+    appendMessage(displayPeerName(id,name),text,time));
+
 chatForm.onsubmit = event => {
     event.preventDefault();
     if (confirmingComposition || checkingImage || sendingImage) return;
@@ -196,16 +212,28 @@ chatForm.onsubmit = event => {
     const time = Date.now();
     if (draftImage) return void run(() => sendChatImage(draftImage, text, time), 'chat');
     if (!text) return;
-    if (!call.sendData({ type: 'chat', text, time })) return toast('朋友尚未连上，消息没有发送。');
-    appendMessage(call.name, text, time, true);
+    if (roomChat.pending.size>=64) return toast('还有较多消息等待确认，请稍后发送。');
+    const receipt=document.createElement('small');
+    receipt.className='delivery-status';
+    receipt.setAttribute('role','status');
+    const sent=roomChat.send(text,time,({total,delivered,legacy,waiting})=>{
+        const missing=total-delivered-legacy-waiting;
+        const parts=[];
+        if(delivered)parts.push('已送达 '+delivered+'/'+total);
+        if(waiting)parts.push('等待确认 '+waiting);
+        if(legacy)parts.push('已发出 '+legacy+' 人无回执');
+        if(missing)parts.push(missing+' 人未确认');
+        receipt.textContent=parts.join(' · ');
+        receipt.title='送达表示对方客户端已收到，不代表已读。';
+    });
+    if(!sent)return toast('朋友尚未连上，消息没有发送。');
+    appendMessage(call.name,text,time,true).append(receipt);
+    chatHistory.scrollTop=chatHistory.scrollHeight;
     chatInput.value = '';
     syncSendButton();
     chatInput.focus();
 };
 
-call.addEventListener('data', ({ detail: { id, name, data } }) => {
-    if (data.type === 'chat' && typeof data.text === 'string') appendMessage(displayPeerName(id, name), data.text.slice(0, 2000), data.time);
-});
 call.addEventListener('imagechannel', ({ detail: { id, name, channel } }) => {
     if (!call.peers.get(id)?.chatImage || incomingImages.has(id)) return channel.close();
     incomingImages.set(id, channel);

@@ -26,10 +26,12 @@
             this.saved = {};
             try {
                 const saved = JSON.parse(storage.getItem('friendsPeerAudio') || '{}');
+                if(!saved || typeof saved!=='object' || Array.isArray(saved))throw Error('volume data');
                 for (const [id, value] of Object.entries(saved)) {
+                    if(!value || typeof value!=='object' || Array.isArray(value)){this.recover=true;continue;}
                     if (validIdentity(id)) this.saved[id] = { voice: clean(value.voice, 'voice'), sound: clean(value.sound, 'sound') };
                 }
-            } catch {}
+            } catch {this.recover=true;}
         }
         bind(peer, id) {
             let session = this.sessions.get(peer);
@@ -60,7 +62,13 @@
         persist(session) {
             if (!session.identity) return;
             this.saved[session.identity] = { voice: { ...session.voice }, sound: { ...session.sound } };
-            try { this.storage.setItem('friendsPeerAudio', JSON.stringify(this.saved)); }
+            try {
+                if(this.recover){
+                    this.storage.setItem('friendsPeerAudioRecovery',this.storage.getItem('friendsPeerAudio'));
+                    this.recover=false;
+                }
+                this.storage.setItem('friendsPeerAudio', JSON.stringify(this.saved));
+            }
             catch (error) { this.onError(error); }
         }
         forget(peer) { this.sessions.delete(peer); }

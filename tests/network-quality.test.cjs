@@ -1,7 +1,7 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { VideoBudget, Conference, videoFrameTarget, videoProfile, defaults } = require('../public/media.js');
+const { VideoBudget, Conference, videoFrameTarget, videoProfile, defaults, videoRates } = require('../public/media.js');
 
 test('video ceiling leaves headroom and cuts quickly at the overnight congestion readings', () => {
     const budget = new VideoBudget();
@@ -239,4 +239,135 @@ test('signaling reconnect keeps the room and media during the peer grace period'
     await new Promise(resolve => setTimeout(resolve, 80));
     assert.equal(closes, 1);
     assert.equal(call.peers.size, 0);
+});
+
+test('active viewers borrow unused capacity, respecting manual mode, probes and the upload ceiling', () => {
+    const viewers = [1,2,3].map(id => ({id, videoBudget:new VideoBudget()}));
+    const [a,b,c] = viewers;
+    const rates = (quality=defaults, now=1) => {
+        const current = videoRates(viewers, quality, now);
+        return viewers.map(p=>current.get(p));
+    };
+    a.videoBudget.bps = 1_000_000;
+    assert.deepEqual(rates(), [1_000_000,5_500_000,5_500_000]);
+    assert.deepEqual(rates({...defaults,adaptive:false}),[4_000_000,4_000_000,4_000_000]);
+    a.videoBudget.probeBps = 1_200_000;
+    a.videoBudget.probeUntil = 100;
+    assert.deepEqual(rates(), [1_200_000,5_400_000,5_400_000]);
+    assert.deepEqual(rates(defaults,100), [1_000_000,5_500_000,5_500_000]);
+    b.remoteVideoEnabled=false;
+    assert.deepEqual(rates(), [1_200_000,0,8_000_000]);
+    assert.deepEqual(rates({...defaults,adaptive:false}), [6_000_000,0,6_000_000]);
+    a.remoteVideoEnabled=c.remoteVideoEnabled=false;
+    assert.deepEqual(rates(),[0,0,0]);
+    assert.equal(a.videoBudget.bps,1_000_000);
+});
+
+test('allocation remains bounded for uneven rates, shuffled members and all pause combinations',()=>{
+    for (let mask=0;mask<8;mask++) for(let i=1;i<=80;i++){
+        const quality={...defaults,bitrate:1+i*.21};
+        const peers=[1,2,3].map(n=>({remoteVideoEnabled:!(mask & (1<<(n-1))),
+            videoBudget:{bps:50000+((i*n*172311)%12000000)}}));
+        const result=videoRates(peers,quality);
+        const reverse=videoRates([...peers].reverse(),quality);
+        assert.ok([...result.values()].reduce((a,b)=>a+b,0)<=Math.round(quality.bitrate*1e6));
+        for(const p of peers){
+            const cap=result.get(p);
+            assert.equal(cap>0,p.remoteVideoEnabled);
+            assert.ok(cap<=p.videoBudget.bps && Math.abs(cap-reverse.get(p))<=1);
+        }
+    }
+});
+
+function mediaFixture() {
+    const call=new Conference({socketFactory:()=>{}});
+    call.tracks.screen={getSettings:()=>({width:1920,height:1080,frameRate:60})};
+    call.tracks.voice={enabled:true};
+    const peers=['a','b','c'].map(id=>({id,screenFeedback:true,videoBudget:new VideoBudget(),
+        pc:{connectionState:'connected'},tx:{}}));
+    for (const peer of peers)call.peers.set(peer.id,peer);
+    const sample=id=>({id,protocol:'udp',availableMbps:16,rttMs:65,media:[
+        {kind:'screen',direction:'send',width:1920,height:1080,captureFps:60,fps:58,bitrate:3300000}
+    ]});
+    return {call,peers,sample};
+}
+
+test('fresh receiver loss cuts only that sender relative to its group share, independent of sample order',async()=>{
+    const {call,peers:[a,b,c],sample}=mediaFixture();
+    const channel={label:'friends-chat'};
+    call.attachData(a,channel);
+    const send=data=>channel.onmessage({data:JSON.stringify({type:'screen-feedback',height:720,fps:9,...data})});
+    send({loss:101,freezeMs:-1});
+    assert.equal(a.delivered.loss,undefined);
+    assert.equal(a.delivered.freezeMs,undefined);
+    send({loss:11,freezeMs:520});
+    const rows=['b','c','a'].map(sample);
+    await call.adaptVideo(rows);
+    assert.deepEqual(rows.map(s=>s.videoCeilingMbps),[4.9,4.9,2.2]);
+    assert.deepEqual(rows.map(s=>s.videoBudgetReason),['shared','shared','loss']);
+    assert.equal(rows[2].deliveredFreezeMs,520);
+    assert.equal(rows[2].deliveredLoss,11);
+    assert.equal(rows[2].videoViewers,3);
+    assert.equal(b.videoBudget.bps,c.videoBudget.bps);
+    a.videoBudget.lastCut=-Infinity;
+    await call.adaptVideo([sample('a')]);
+    assert.equal(a.videoBudget.bps,2200000,'do not reuse the same loss report');
+    channel.onmessage({data:JSON.stringify({type:'viewer',video:false})});
+    send({loss:90});
+    assert.equal(a.delivered,null);
+    assert.equal(call.encodingQuality(c).bitrate,6);
+});
+
+test('stale viewer loss and feedback from alternate voice transport do not penalize video',async()=>{
+    const {call,peers:[p],sample}=mediaFixture();
+    const row=sample('a');
+    p.delivered={at:Date.now()-8000,fps:4,height:180,loss:40};
+    row.voiceRoute={path:'relay'};
+    row.media.push({kind:'voice',direction:'send',remoteLossFresh:true,remoteLoss:28});
+    await call.adaptVideo([row]);
+    assert.equal(row.videoCeilingMbps,4);
+    assert.equal(row.audioReserveKbps,64);
+    assert.equal(row.deliveredFps,undefined);
+});
+
+test('repeated receiver freezes on motion cap 60 at 30, then three distinct good reports restore 60',()=>{
+    const {call,peers:[p,b,c]}=mediaFixture();
+    b.remoteVideoEnabled=c.remoteVideoEnabled=false;
+    p.videoBudget.goodSince=1000;
+    p.videoBudget.bps=8_000_000;
+    const tick=(time,freezeMs,sourceFps=60)=>{
+        if(freezeMs!==null)p.delivered={at:time,fps:freezeMs?8:30,height:1080,freezeMs};
+        call.updateVideoRecovery(p,{captureFps:sourceFps,fps:sourceFps},0,time);
+        return call.encodingQuality(p).fps;
+    };
+    assert.equal(tick(1000,600,3),60);
+    assert.equal(tick(3000,600,3),60);
+    assert.equal(tick(5000,600),60);
+    assert.equal(tick(7000,600),30);
+    assert.equal(tick(9000,0),30);
+    assert.equal(tick(11000,null),30);
+    assert.equal(tick(13000,0),30);
+    assert.equal(tick(15000,0),60);
+});
+
+test('persistent random loss with spare capacity cannot compound down to 50 kbps',()=>{
+    const budget=new VideoBudget();
+    const stable={rttMs:48,availableMbps:6,remoteLoss:10,audioReserve:256000};
+    for(let i=0;i<=60000;i+=2000)budget.update(stable,12_000_000,i);
+    assert.equal(budget.bps,1_400_000);
+    assert.equal(videoProfile(defaults,budget.bps).height,720);
+    budget.update({...stable,rttMs:310},12_000_000,64000);
+    assert.ok(budget.bps<1_400_000);
+    budget.update(stable,12_000_000,68000);
+    assert.ok(budget.bps<1_400_000,'a floor cannot raise the rate while loss continues');
+    budget.update({...stable,availableMbps:.39},12_000_000,72000);
+    assert.ok(budget.bps<=87200,'fresh bandwidth collapse overrides the guard');
+});
+
+test('no optimistic floor without independent estimates or during severe loss',()=>{
+    for (const row of [{availableMbps:null},{rttMs:null},{remoteLoss:40}]){
+        const budget=new VideoBudget();
+        for(let i=0;i<=60000;i+=2000)budget.update({rttMs:50,availableMbps:6,remoteLoss:10,...row},12_000_000,i);
+        assert.equal(budget.bps,50000);
+    }
 });

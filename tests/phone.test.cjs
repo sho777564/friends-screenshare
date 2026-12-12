@@ -34,3 +34,38 @@ test('removing a room contact remark restores the original name and preserves th
     assert.deepEqual(contact.key, friend.self.key);
     assert.equal(contact.inbox, friend.self.inbox);
 });
+
+test('a corrupt contact does not hide later contacts and is backed up before repair',async()=>{
+    const saved=storage(),options={storage:saved,identity:crypto.randomUUID()};
+    const phone=await Phone.create(options);
+    const alice=await Phone.create({storage:storage(),identity:crypto.randomUUID()});
+    const bob=await Phone.create({storage:storage(),identity:crypto.randomUUID()});
+    await phone.add(alice.code(),'A');
+    await phone.add(bob.code(),'B');
+    const rows=JSON.parse(saved.getItem('friendsPhoneContacts'));
+    const raw=JSON.stringify([rows[0],null,{...rows[0],id:crypto.randomUUID(),key:{}},rows[1]]);
+    saved.setItem('friendsPhoneContacts',raw);
+    const repaired=await Phone.create(options);
+    assert.ok(repaired.recoveredContacts);
+    assert.equal(saved.getItem('friendsPhoneContactsRecovery'),raw);
+    assert.deepEqual([...repaired.contacts.keys()],[alice.self.id,bob.self.id]);
+    repaired.rename(bob.self.id,'B2');
+    const reload=await Phone.create(options);
+    assert.equal(reload.recoveredContacts,false);
+    assert.equal(reload.contacts.get(bob.self.id).name,'B2');
+    assert.equal(saved.getItem('friendsPhoneContactsRecovery'),raw);
+});
+
+test('unreadable identity and failed snapshots cannot silently replace local data',async()=>{
+    const saved=storage(),options={storage:saved,identity:crypto.randomUUID()};
+    await Phone.create(options);
+    const original=saved.getItem('friendsPhoneIdentity');
+    saved.setItem('friendsPhoneIdentity','{');
+    await assert.rejects(Phone.create(options),/好友身份/);
+    assert.equal(saved.getItem('friendsPhoneIdentity'),'{');
+    saved.setItem('friendsPhoneIdentity',original);
+    saved.setItem('friendsPhoneContacts','[');
+    saved.setItem=()=>{throw Error('quota');};
+    await assert.rejects(Phone.create(options),/quota/);
+    assert.equal(saved.getItem('friendsPhoneContacts'),'[');
+});

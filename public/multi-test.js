@@ -73,6 +73,12 @@ async function run(){const clients=[],managers=[],remotes=[],tracks=[],timers=[]
   ] };
   await guarded.adaptVideo([tightLink]);
   const constrained = guardedPeer.tx.screen.sender.getParameters().encodings[0];
+  const senderCaps = () => ids.slice(1).map(id=>{
+   const enc=guarded.peers.get(id).tx.screen.sender.getParameters().encodings[0];
+   return enc.active ? enc.maxBitrate : 0;
+  });
+  check('A limited path releases spare video bitrate to the other two real senders',
+   senderCaps().join() === '151200,5924400,5924400', {activeCaps:senderCaps()});
   check('Real video sender scales down on a narrow link while the two audio senders retain their bitrates',
    constrained.maxBitrate === 151200 && constrained.maxFramerate === 20 && constrained.scaleResolutionDownBy === 4/3 &&
    tightLink.videoTargetHeight === 270 &&
@@ -107,6 +113,8 @@ async function run(){const clients=[],managers=[],remotes=[],tracks=[],timers=[]
   const otherViewer = clients[2].peers.get(ids[0]).pc;
   clients[1].requestPeerVideo(ids[0], false);
   await until(() => guardedPeer.tx.screen.sender.getParameters().encodings.every(encoding => !encoding.active), 'pause requested video');
+  await until(()=>senderCaps().join()==='0,6000000,6000000','remaining viewers receive released budget');
+  check('Only active viewers share the 12 Mbps cap after one pauses',true,{activeCaps:senderCaps()});
   await sleep(700);
   const [paused, otherBefore] = await Promise.all([countDecoded(inbound), countDecoded(otherViewer)]);
   await sleep(900);
@@ -116,6 +124,8 @@ async function run(){const clients=[],managers=[],remotes=[],tracks=[],timers=[]
    && stillPaused.audio.every((count, index) => count > paused.audio[index]) && otherAfter.frames > otherBefore.frames,
    { paused, stillPaused, otherBefore, otherAfter });
   clients[1].requestPeerVideo(ids[0], true);
+  await until(()=>senderCaps().join()==='4000000,4000000,4000000','budget restored on resume');
+  check('Resuming rebalances all three senders without raising total ceiling',true,{activeCaps:senderCaps()});
   await until(async () => (await countDecoded(inbound)).frames > stillPaused.frames, 'resume requested video');
   check('Resuming uses the same peer connection and restarts decoded frames', clients[1].peers.get(ids[0]).pc === inbound
    && (await countDecoded(inbound)).frames > stillPaused.frames);
@@ -139,6 +149,20 @@ async function run(){const clients=[],managers=[],remotes=[],tracks=[],timers=[]
    await FriendsChatImages.send(guarded.openImageChannel(ids[1]), buffer, {...meta,mime:'image/jpeg'}, 384*1024);
   } catch { invalidImageRejected = true; }
   check('A mismatched image type is rejected without a preview', invalidImageRejected && images.length === 3);
+  const copies=[0,0,0,0], deliveries=[];
+  const chats=clients.map((c,i)=>new FriendsRoomChat.RoomChat(c,()=>copies[i]++,{interval:250}));
+  const ackReceiver=clients[2], sendOriginal=ackReceiver.sendPeerData;
+  let lost=false;
+  ackReceiver.sendPeerData=function(id,payload){
+   if(!lost&&payload.type==='chat-ack'){lost=true;return true;}
+   return sendOriginal.call(this,id,payload);
+  };
+  try {
+   chats[0].send('receipt probe',Date.now(),s=>deliveries.push(s.delivered));
+   await until(()=>deliveries.at(-1)===3,'three chat receipts');
+   check('A dropped receipt recovers across three real data channels without duplicate messages',
+    lost&&copies.join(',')==='0,1,1,1'&&!chats[0].pending.size);
+  } finally {ackReceiver.sendPeerData=sendOriginal;}
   const messages=clients.map(()=>[]);clients.forEach((c,i)=>c.addEventListener('data',e=>{if(e.detail.data.type==='chat')messages[i].push(e.detail.data.text);}));clients.forEach((c,i)=>c.sendData({type:'chat',text:ids[i]}));await until(()=>messages.every(m=>m.length===3),'group chat');check('Every group chat reaches exactly the other three members',messages.every((m,i)=>m.sort().join('')===ids.filter((_,j)=>i!==j).sort().join('')));
   const io=window.friendsDesktop.files;for(const c of clients){const m=new FriendsFiles.Transfers(c,io,{rate:()=>1024*1024});managers.push(m);m.addEventListener('update',e=>{if(e.detail.direction==='receive'&&e.detail.status==='offered')m.accept(e.detail.id);});}
   const baseline=await Promise.all(clients.flatMap(c=>[...c.peers.values()].map(p=>p.pc.getStats())));
@@ -192,9 +216,11 @@ async function run(){const clients=[],managers=[],remotes=[],tracks=[],timers=[]
    const viewerPeer = friend.peers.get(ids[0]);
    const iceUser = pc => pc.localDescription.sdp.match(/^a=ice-ufrag:(.+)$/m)[1];
    const beforeRestart = iceUser(viewerPeer.pc);
-   friend.sendPeerData(ids[0], {type:'screen-feedback',fps:29.5,height:360});
+   friend.sendPeerData(ids[0], {type:'screen-feedback',fps:29.5,height:360,loss:8,freezeMs:650});
    await until(() => original.delivered?.fps === 29.5, 'viewer feedback over the data channel');
-   const badScreen = { rttMs:466, media:[{kind:'screen',direction:'receive',bitrate:24000,lossMeasured:true,loss:12.5,fps:6,freezeMs:700}] };
+   check('Viewer freeze and loss feedback arrives on the existing data channel',
+    original.delivered.loss===8 && original.delivered.freezeMs===650);
+   const badScreen = { rttMs:62, media:[{kind:'screen',direction:'receive',bitrate:24000,lossMeasured:true,loss:12.5,fps:6,freezeMs:700}] };
    const start = Date.now() - 32000;
    for (let i = 0; i < 16; i++) await friend.checkScreenRoute(viewerPeer, badScreen, start+i*2000);
    await until(() => iceUser(viewerPeer.pc) !== beforeRestart && viewerPeer.pc.signalingState === 'stable'
@@ -208,7 +234,7 @@ async function run(){const clients=[],managers=[],remotes=[],tracks=[],timers=[]
    await until(async () => [...(await viewerPeer.pc.getStats()).values()].filter(r =>
      r.type === 'inbound-rtp' && r.bytesReceived > (pre.get(r.id)?.bytesReceived ?? r.bytesReceived)).length === 3,
      'media after renegotiation');
-   check('A viewer on a persistently poor route renews ICE on the same live connection with all three media tracks',
+   check('A viewer with low RTT but sustained packet loss renews ICE on the same live connection with all three media tracks',
      friend.peers.get(ids[0]) === viewerPeer && host.peers.get(ids[2]) === unaffected && original.channel.readyState === 'open');
    const before = await original.pc.getStats();
    host.socket.connected = false;

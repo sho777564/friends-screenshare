@@ -43,7 +43,7 @@ class ShareLog {
     start(key, id, details) {
         if (!this.io) return;
         const direction = key === null ? 'send' : 'receive';
-        this.active.set(key, { id, direction, shareId: details.shareId, aliases: new Map() });
+        this.active.set(key, { id, direction, shareId: details.shareId, aliases: new Map(), nextAlias: 1 });
         void this.write([{ type: 'start', id, direction, ...details }]);
     }
 
@@ -59,7 +59,7 @@ class ShareLog {
     }
 
     alias(log, peer) {
-        if (!log.aliases.has(peer)) log.aliases.set(peer, log.aliases.size + 1);
+        if (!log.aliases.has(peer)) log.aliases.set(peer, log.nextAlias++);
         return log.aliases.get(peer);
     }
 
@@ -67,6 +67,7 @@ class ShareLog {
         const entries = [];
         for (const [key, log] of this.active) {
             if (key === null || key === peer) entries.push({ type: 'connection', id: log.id, peer: this.alias(log, peer), state });
+            if(state==='left')log.aliases.delete(peer);
         }
         void this.write(entries);
     }
@@ -92,6 +93,9 @@ class ShareLog {
                     path: p.path, protocol: p.protocol, relayProtocol: p.relayProtocol,
                     rttMs: p.rttMs, availableMbps: p.availableMbps,
                     videoCeilingMbps: p.videoCeilingMbps, videoBudgetReason: p.videoBudgetReason,
+                    videoViewers: p.videoViewers,
+                    deliveredFps: p.deliveredFps, deliveredHeight: p.deliveredHeight,
+                    deliveredLoss: p.deliveredLoss, deliveredFreezeMs: p.deliveredFreezeMs,
                     videoTargetWidth: p.videoTargetWidth, videoTargetHeight: p.videoTargetHeight,
                     videoTargetFps: p.videoTargetFps, audioReserveKbps: p.audioReserveKbps,
                     media: p.media.filter(m => m.kind !== 'screen' || m.direction === log.direction),

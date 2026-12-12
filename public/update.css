@@ -67,6 +67,12 @@
   font-size:12px;
   padding:6px 9px
 }
+#updateLater {
+  background:transparent;
+  color:var(--text-secondary);
+  border-color:var(--line-strong)
+}
+#updateLater:hover {background:var(--surface-hover)}
 .mini-mode .update-banner {
   display:none
 }

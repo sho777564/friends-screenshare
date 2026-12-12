@@ -6,6 +6,7 @@
     <title>同屏 · 一起看</title>
     <link rel="stylesheet" href="style.css">
     <link rel="stylesheet" href="update.css">
+    <link rel="stylesheet" href="stage.css">
   </head>
   <body>
     <div class="titlebar">
@@ -18,7 +19,7 @@
       </div>
     </div>
     <div class="shell">
-      <aside class="channels" aria-label="房间与联系人">
+      <aside id="navigation" class="channels" aria-label="房间与联系人">
         <div class="space-name">
           <span class="brand-mark" aria-hidden="true"></span>
           <div><strong>同屏</strong></div>
@@ -61,9 +62,12 @@
       </aside>
       <main class="main-call">
         <header class="channel-header">
+          <button id="navToggle" class="icon-button" aria-label="房间与联系人" title="房间与联系人" aria-controls="navigation" aria-expanded="true" data-icon="panel"></button>
           <span class="channel-symbol" data-icon="speaker"></span>
           <strong>一起看</strong>
+          <span id="stageContext"></span>
           <div class="header-actions">
+            <button id="layoutToggle" hidden title="切换平铺与主画面" aria-label="切换平铺与主画面" aria-pressed="false"><span data-icon="grid"></span><span id="layoutText">平铺</span></button>
             <button id="miniReturn" hidden>返回主窗口</button>
             <button id="headerInvite" class="invite-button" title="邀请好友"><span data-icon="userPlus"></span><span>邀请</span></button>
             <button id="chatToggle" title="消息面板" aria-label="消息面板" aria-expanded="true" data-icon="chat"></button>
@@ -114,10 +118,20 @@
               </div>
             </article>
           </div>
+          <div id="stageFoot">
+            <div id="participants" role="group" aria-label="通话成员"></div>
+            <div id="stageTools" role="group" aria-label="共享画面操作">
+              <button id="stageFile" title="发送文件" aria-label="发送文件" data-icon="sendFile"></button>
+              <button id="stageControl" title="请求一起操作" aria-label="请求一起操作" data-icon="pointer"></button>
+              <button id="stageWatch" title="退出观看" aria-label="退出观看" data-icon="screenOff"></button>
+              <button id="stageMini" title="小窗观看" aria-label="小窗观看" data-icon="mini"></button>
+              <button id="stageFull" title="全屏观看" aria-label="全屏观看" data-icon="fullscreen"></button>
+            </div>
+          </div>
           <div id="statsPanel" class="stats-panel" hidden>
             <div class="section-heading">
               <h3>连接与媒体质量</h3>
-              <span class="eyebrow">实时数据</span>
+              <button id="closeStats" class="icon-button" title="关闭网络详情" aria-label="关闭网络详情" data-icon="close"></button>
             </div>
             <div id="stats">等待连接</div>
             <div class="share-diagnostic-actions">
@@ -128,6 +142,19 @@
             <p id="advice">60 帧为目标，实际画质取决于各方设备和网络。</p>
           </div>
         </div>
+        <div id="shareHold" class="share-hold" hidden>
+          <span id="shareHoldText"></span>
+          <button id="resumeShare">继续等待</button>
+          <button id="endHeldShare">停止共享</button>
+        </div>
+        <section id="mixPanel" hidden aria-label="成员混音">
+          <div class="mix-heading">
+            <span data-icon="mixer"></span>
+            <select id="mixPerson" aria-label="选择混音成员"></select>
+            <button id="mixPin" class="icon-button" data-icon="pin" title="固定混音器" aria-label="固定混音器" aria-pressed="false"></button>
+            <button id="mixClose" class="icon-button" data-icon="close" title="关闭混音器" aria-label="关闭混音器"></button>
+          </div>
+        </section>
         <div class="call-controls">
           <div class="controls-cluster" role="group" aria-label="通话控制">
             <div class="control-item">
@@ -151,6 +178,7 @@
               <button id="leave" class="round disconnect" title="离开房间" aria-label="离开房间" data-icon="phone"></button>
             </div>
           </div>
+          <button id="mixToggle" aria-controls="mixPanel" aria-expanded="false" title="调节成员音量"><span data-icon="mixer"></span><span>混音</span></button>
         </div>
         <div id="toast" role="status" aria-live="polite" hidden>
           <span id="toastMessage"></span>
@@ -158,11 +186,19 @@
         </div>
       </main>
       <aside class="right-sidebar" id="rightSidebar">
-        <section class="members-section">
+        <div id="sideTabs">
+          <div role="tablist" aria-label="房间面板">
+            <button role="tab" id="messagesTab" aria-controls="chatSection" aria-selected="true"><span data-icon="chat"></span>消息</button>
+            <button role="tab" id="membersTab" aria-controls="memberSection" aria-selected="false">成员 <span id="membersTotal"></span></button>
+            <button role="tab" id="filesTab" aria-controls="fileTransfers" aria-selected="false">文件</button>
+          </div>
+          <button class="icon-button" id="closeSide" aria-label="关闭侧栏" title="关闭侧栏" data-icon="close"></button>
+        </div>
+        <section id="memberSection" class="members-section" role="tabpanel" aria-labelledby="membersTab" hidden>
           <h3>房间成员<span id="memberCount">1</span></h3>
           <div id="members"></div>
         </section>
-        <section id="fileTransfers" class="file-transfers" hidden>
+        <section role="tabpanel" aria-labelledby="filesTab" id="fileTransfers" class="file-transfers" hidden>
           <div class="file-heading">
             <h3>P2P 文件传输</h3>
             <div>
@@ -182,7 +218,7 @@
           <p id="fileEmpty" class="file-hint">暂无传输</p>
           <div id="transferList" aria-live="polite"></div>
         </section>
-        <section class="chat-section" id="chatSection">
+        <section class="chat-section" id="chatSection" role="tabpanel" aria-labelledby="messagesTab">
           <div class="chat-heading"><strong>消息</strong></div>
           <div class="messages" id="messages">
             <div class="chat-start">
@@ -228,6 +264,7 @@
     <div id="updateBanner" class="update-banner" hidden>
       <span data-icon="download"></span>
       <span id="updateBannerText"></span>
+      <button id="updateLater" hidden>稍后</button>
       <button id="updateBannerAction">查看更新</button>
     </div>
     <dialog id="roomDialog" class="room-dialog" aria-labelledby="roomHeading">
@@ -303,6 +340,10 @@
               </select>
             </label>
           </div>
+          <div class="device-notice" id="inputNotice" hidden>
+            <span id="inputNoticeText" role="status"></span>
+            <button id="useDefaultMic" type="button">使用系统默认</button>
+          </div>
           <label class="range-setting">
             麦克风音量增强
             <output id="micGainValue">150%</output>
@@ -352,7 +393,13 @@
         </section>
         <section data-settings="video" hidden>
           <h2>屏幕共享</h2>
-          <p class="muted">根据你的网络和共享内容，找到清晰度与流畅度的平衡。</p>
+          <p class="muted">选择常用场景，或保留自己的画质与编码设置。</p>
+          <div id="videoScenes" role="group" aria-label="共享场景">
+            <button data-scene="motion">游戏 / 视频</button>
+            <button data-scene="detail">文字 / 桌面</button>
+            <button data-scene="custom">自定义</button>
+          </div>
+          <p class="hint" id="sceneHint"></p>
           <h3 class="setting-section-title">画质与流畅度</h3>
           <label>
             共享质量
@@ -398,7 +445,7 @@
               <option value="VP9">VP9</option>
             </select>
           </label>
-          <p class="hint">共享时自动带声音。上行上限由所有接收方均分：默认 12 Mbps，2 人每路 12、3 人每路 6、4 人每路 4 Mbps；语音和共享声音另计。可按上行能力提高上限。</p>
+          <p class="hint">视频上限由正在观看的成员共享。暂停观看会释放额度，语音和共享声音另计。</p>
         </section>
         <section data-settings="shortcuts" hidden>
           <h2>快捷键</h2>
@@ -462,9 +509,17 @@
           <button id="exportDiagnostic">导出诊断日志</button>
           <p class="hint">记录最近的连接和设备错误。导出时会去掉房间号、设备 ID 和文件路径。</p>
           <button id="diagnosticsOpen">打开音频诊断</button>
-          <p class="hint">诊断使用合成测试音，不会自动开启你的麦克风。神经网络降噪为 RNNoise，并非 Discord 的 Krisp。</p>
+          <p class="hint">通话时可查看实时音频状态。空闲时可运行合成音测试，测试不会打开麦克风。</p>
         </section>
       </div>
+    </dialog>
+    <dialog id="audioHealth" class="room-dialog" aria-labelledby="healthTitle">
+      <button class="dialog-close" data-close="audioHealth" aria-label="关闭"><span data-icon="close"></span></button>
+      <h2 id="healthTitle">音频状态</h2>
+      <p>只读检查，通话和共享会继续。</p>
+      <dl id="healthRows"></dl>
+      <button id="healthSettings">调整音频设备</button>
+      <button id="fullAudioTest" hidden>运行完整诊断</button>
     </dialog>
     <dialog id="phoneAddDialog" class="room-dialog" aria-labelledby="contactHeading">
       <button class="dialog-close" data-close="phoneAddDialog" aria-label="关闭"><span data-icon="close"></span></button>
@@ -542,10 +597,11 @@
     <input type="file" id="filePicker" multiple hidden>
     <script src="files.js"></script>
     <script src="share-log.js"></script>
-    <script src="peer-audio.js"></script>
+    <script src="peer-audio.js"></script><script src="preferences.js"></script>
     <script src="diagnostics.js"></script>
+    <script src="stage-ui.js"></script>
     <script src="app.js"></script>
-    <script src="chat-images.js"></script>
+    <script src="room-chat.js"></script><script src="chat-images.js"></script>
     <script src="chat-ui.js"></script>
     <script src="file-ui.js"></script>
     <script src="remote.js"></script>

@@ -50,7 +50,18 @@ async function run() {
     async function shot(name, width = 1450, height = 940) {
         win.setContentSize(width, height);
         await pause(250);
-        fs.writeFileSync(path.join(directory, name + '.png'), (await win.webContents.capturePage(undefined, { stayHidden: true, stayAwake: true })).toPNG());
+        for(let attempt=0; ; attempt++){
+            try{
+                const image=await win.webContents.capturePage(undefined,{stayHidden:true,stayAwake:true});
+                if(image.isEmpty())throw new Error('Empty screenshot: '+name);
+                fs.writeFileSync(path.join(directory,name+'.png'),image.toPNG());
+                break;
+            }catch(error){
+                if(attempt>=2 || !error.message.includes('UnknownVizError'))throw error;
+                await pause(500);
+                win.webContents.invalidate();
+            }
+        }
     }
     await evaluate('showInstalledRelease()');
     await check('Installed release notes are in the lower left with a dismiss button', "(() => { const notice=$('installedRelease'); const box=notice.getBoundingClientRect(); return !notice.hidden && box.left<40 && innerHeight-box.bottom<100 && $('installedReleaseChanges').children.length==="+release.changes.length+"; })()");
@@ -61,6 +72,39 @@ async function run() {
     await evaluate(`window.countLitBars=()=>[...$('connectionDetails').children].filter(bar=>getComputedStyle(bar).backgroundColor===getComputedStyle($('connectionDetails')).color).length;void 0`);
     await check('Waiting for a call leaves all signal bars dim', "countLitBars()===0");
     await shot('01-idle');
+    await evaluate(`(async()=>{
+        window.previousInput=settings.input;
+        settings.input='removed-input';
+        navigator.mediaDevices.enumerateDevices=async()=>[];
+        openSettings('audio');
+        await enumerate();
+    })()`);
+    await check('Missing microphone is not silently switched to a different device',
+        "$('input').value===settings.input && !$('inputNotice').hidden && !rawMic");
+    await shot('37-missing-mic');
+    await evaluate("$('useDefaultMic').click()");
+    await check('Default microphone requires an explicit choice and stays closed until unmute',
+        "settings.input==='' && $('inputNotice').hidden && !rawMic");
+    await evaluate(`(async()=>{
+        delete navigator.mediaDevices.enumerateDevices;
+        settings.input=previousInput;save();await enumerate();
+        $('settingsDialog').close();$('toast').hidden=true;
+        directInput.dispatchEvent(new Event('compositionstart'));
+    })()`);
+    await check('IME composition blocks automatic restart','directBusy() && !safeToRestart()');
+    await evaluate("directInput.dispatchEvent(new Event('compositionend'));directDrafts.set('hidden','unsent')");
+    await check('A draft in another conversation blocks restart','directBusy() && !safeToRestart()');
+    await evaluate("directDrafts.clear();directController.sends.set('pending',{})");
+    await check('In-flight private messages block restart','directBusy() && !safeToRestart()');
+    await evaluate("directController.sends.clear()");
+    await check('Quiescent inbox permits restart','!directBusy()');
+    await evaluate("chatInput.value='draft'");
+    await check('Unsent room chat also guards manual and automatic restarts','updateHasDraft() && !safeToRestart()');
+    await evaluate("chatInput.value='';renderUpdate({state:'ready',version:'test',automatic:false})");
+    await check('Manual updates do not advertise automatic restart',"$('updateLater').hidden");
+    await evaluate("renderUpdate({state:'idle'})");
+
+
     await check('Waiting UI removes duplicate room, invitation and chat text',
         "!$('roomLabel') && !$('networkSummary') && $('emptyPeer').textContent.trim()==='复制邀请链接' && !$('messages').textContent.trim()");
     await evaluate(`(async()=>{
@@ -98,6 +142,15 @@ async function run() {
     await evaluate("document.getElementById('settingsDialog').close()");
     if (process.argv.includes('--baseline')) { app.quit(); return; }
     await evaluate("openSettings('video')");await shot('03-video-settings');
+    await check('Video shortcuts use the existing encoder settings and keep custom quality',`(()=>{
+        const mode=settings.mode, adaptive=settings.adaptive, quality=settings.quality;
+        const preset=key=>document.querySelector('[data-scene='+key+']').click();
+        preset('motion');const motion=settings.mode==='motion'&&settings.adaptive;
+        preset('detail');const detail=settings.mode==='detail'&&settings.adaptive;
+        preset('custom');
+        $('adaptive').checked=adaptive;$('mode').value=mode;$('mode').dispatchEvent(new Event('change'));
+        return motion&&detail&&settings.quality===quality;
+    })()`);
     await evaluate("settingsTab('shortcuts')");await shot('04-shortcuts');
     await check('Switching settings resets scroll and exposes only the selected section',"[...document.querySelectorAll('[data-settings]')].filter(s=>!s.hidden).length===1 && !document.querySelector('[data-settings=shortcuts]').hidden && document.querySelector('.settings-content').scrollTop===0");
     await evaluate("settingsTab('about')");await shot('05-updates');
@@ -161,6 +214,12 @@ async function run() {
     await evaluate(`window.sampleTrend=async()=>{const p=call.peers.get('preview-lin');for(const delay of [4000,2000]) signalTrend(p,(await call.stats())[0],Date.now()-delay);recentStats=await call.stats();renderNetworkStatus()};void 0`);
     await evaluate('sampleTrend()');
     await shot('08-call');
+    await evaluate("openSettings('about');$('diagnosticsOpen').click()");
+    await check('Audio status preserves the call and hides the standalone test',
+        "joined && $('audioHealth').open && $('fullAudioTest').hidden && $('healthRows').children.length===14");
+    await shot('38-live-health');
+    await evaluate("$('healthSettings').click();$('settingsDialog').close()");
+
     await evaluate("call.signal('disconnected',{cause:'transport close'})");
     await check('Reconnecting status keeps the room and shared screen', `$('connectionLabel').textContent==='信令重连中' && joined && cards.get('preview-lin').video.srcObject===previewStream && !$('leave').disabled`);
     await shot('30-network-reconnecting');
@@ -179,6 +238,24 @@ async function run() {
     await check('Details separate received video from remote voice feedback and show recovery evidence',
         `$('stats').textContent.includes('的画面 · 卡顿') && $('stats').textContent.includes('接收你的语音 · 良好') && $('stats').textContent.includes('7.0 → 21.0')`);
     await shot('32-directional-quality');
+    await evaluate(`
+        display=previewStream;$('localVideo').srcObject=previewStream;syncControls();
+        previewLink={rttMs:52,availableMbps:3,videoTargetWidth:1280,videoTargetHeight:720,
+            videoTargetFps:30,videoCeilingMbps:2.25,videoBudgetReason:'loss',deliveredLoss:9.4,deliveredFreezeMs:600,
+            media:[{kind:'screen',direction:'send',width:1280,height:720,fps:30,bitrate:2050000,codec:'video/H264'}]};
+        const livePeer=call.peers.get('preview-lin');
+        livePeer.routeResult=null;
+        livePeer.delivered={height:540,fps:16.5,freezeMs:600,loss:9.4,at:Date.now()};void 0`);
+    await pause(2200);
+    await check('Outgoing video identifies the actual receiver image, not the local encoder output',
+        `['对方画面卡顿','实收 540p / 16.5 fps','丢包 9.4%','冻结 600 ms','丢包降速'].every(text=>$('stats').textContent.includes(text))`);
+    await check('The network summary reflects measured receiver loss even without an RTCP update',
+        `document.querySelector('.stat-peer[data-quality=poor] strong').textContent.includes('丢包 9.4%') &&
+         $('advice').textContent.includes('对方实收') && countLitBars()===1`);
+    await evaluate("$('statsPanel').scrollIntoView({block:'end'})");
+    await shot('40-viewer-quality');
+    await evaluate("call.peers.get('preview-lin').delivered=null;display=null;$('localVideo').srcObject=null;syncControls()");
+
     await evaluate(`$('connectionDetails').click();call.peers.get('preview-lin').routeResult=null`);
     for (const [rttMs,loss,level] of [[68,0,3],[32,2.5,2]]) {
         await evaluate(`(async()=>{previewLink={rttMs:${rttMs},media:[{loss:${loss},lossMeasured:true}]};recentStats=await call.stats();renderNetworkStatus()})()`);
@@ -188,7 +265,12 @@ async function run() {
     await evaluate(`(async()=>{previewLink={rttMs:32,media:[]};recentStats=await call.stats();renderNetworkStatus()})()`);
     await evaluate("signalHistory.delete(call.peers.get('preview-lin'));sampleTrend()");
     await check('Missing packet loss data is not presented as zero', `$('connectionDetails').title.includes('良好 · 32 ms') && !$('connectionDetails').title.includes('丢包')`);
-    await check('Both volume controls fit above the call dock',"[...cards.get('preview-lin').card.querySelectorAll('.volume-control')].every(el=>el.getBoundingClientRect().bottom<document.querySelector('.call-controls').getBoundingClientRect().top)");
+    await evaluate("$('mixToggle').click()");
+    await check('Both volume controls fit above the call dock',
+        `$('mixPanel').querySelectorAll('.volume-control').length===2 &&
+        [...$('mixPanel').querySelectorAll('.volume-control')].every(el=>el.offsetHeight>0 &&
+          el.getBoundingClientRect().bottom<document.querySelector('.call-controls').getBoundingClientRect().top)`);
+    await evaluate("$('mixClose').click()");
     await evaluate(`(async()=>{
         window.previewAudio=new AudioContext();window.previewDest=previewAudio.createMediaStreamDestination();
         await mixer.attach('preview-lin:voice',previewDest.stream);await mixer.attach('preview-lin:sound',previewDest.stream);refreshPeerVolumes('preview-lin');
@@ -217,26 +299,30 @@ async function run() {
     win.webContents.send('desktop:viewer-window', { minimized: false });
     await check('Restoring the window resumes on the same stream', "cards.get('preview-lin').video.srcObject===previewStream");
     await check('Shared audio cannot exceed 100 percent',"cards.get('preview-lin').card.querySelectorAll('input')[1].max==='100'");
-    await evaluate("cards.get('preview-lin').watch.click()");
+    await evaluate("$('stageWatch').click()");
     win.webContents.send('desktop:viewer-window', { minimized: true });
     win.webContents.send('desktop:viewer-window', { minimized: false });
     await check('Restoring the window leaves explicitly exited shares stopped', "cards.get('preview-lin').watchPaused && !cards.get('preview-lin').video.srcObject");
     await check('Pausing detaches video and mutes shared audio while voice and room stay active', "(()=>{const item=cards.get('preview-lin');return joined && item.watchPaused && !item.video.srcObject && item.watch.textContent==='观看共享' && mixer.entries.get('preview-lin:voice').volume===1.75 && mixer.entries.get('preview-lin:sound').volume===0;})()");
     await shot('21-paused-view');
-    await check('Resume stays centered in the compact paused preview', "(()=>{const item=cards.get('preview-lin');const area=item.area.getBoundingClientRect(), button=item.watch.getBoundingClientRect();return Math.abs((button.left+button.right)-(area.left+area.right))<2 && button.height>0;})()");
+    await check('The paused participant has a centered and clickable resume button',
+        `(()=>{const {row,action}=stageView.people.get('preview-lin');
+          const area=row.getBoundingClientRect(), button=action.getBoundingClientRect();
+          return Math.abs((button.left+button.right)-(area.left+area.right))<2 && button.height>0 &&
+            action.contains(document.elementFromPoint(button.x+button.width/2,button.y+button.height/2));})()`);
     await evaluate("call.emit('track',{id:'preview-lin',name:'小林',kind:'screen',stream:previewStream});call.emit('data',{id:'preview-lin',name:'小林',data:{type:'state',screen:true,sound:true,mic:true}})");
     await check('New track and state updates respect the paused view', "cards.get('preview-lin').watchPaused && !cards.get('preview-lin').video.srcObject");
-    await evaluate("cards.get('preview-lin').watch.click()");
+    await evaluate("stageView.people.get('preview-lin').action.click()");
     await check('Resume uses the current stream and restores saved shared audio gain', "cards.get('preview-lin').video.srcObject===previewStream && mixer.entries.get('preview-lin:sound').volume===.4 && !cards.get('preview-lin').watchPaused");
     await evaluate("remoteSession.showCursors('preview-lin',[{id:'host',name:'共享方',x:.2,y:.4,color:'#31d5e7'}])");
     await check('The viewer renders a collaborator cursor',"remoteTiles.get('preview-lin').list.length===1");
     await evaluate("call.emit('peer-detached',{id:'preview-lin'})");
     await check('Detaching the sharer clears the cursor without dropping the room',"remoteTiles.get('preview-lin').list.length===0 && joined && cards.has('preview-lin')");
-    await evaluate("cards.get('preview-lin').card.querySelector('.tile-action').click()");await pause(300);await shot('16-fullscreen');
+    await evaluate("$('stageFull').click()");await pause(300);await shot('16-fullscreen');
     await check('Fullscreen uses the original live stream and fills the viewport',"fullscreenArea && cards.get('preview-lin').video.srcObject===previewStream && Math.abs(fullscreenArea.getBoundingClientRect().width-innerWidth)<2 && Math.abs(fullscreenArea.getBoundingClientRect().height-innerHeight)<2");
     await evaluate("document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))");await pause(300);
     await check('Escape restores the same video without reconnecting',"!fullscreenArea && cards.get('preview-lin').video.srcObject===previewStream");
-    await evaluate("cards.get('preview-lin').card.querySelector('.tile-action').click()");await pause(200);
+    await evaluate("$('stageFull').click()");await pause(200);
     await evaluate("cards.get('preview-lin').watch.click()");await pause(200);
     await check('Pausing from fullscreen returns to the room with a resume button', "!fullscreenArea && cards.get('preview-lin').watchPaused && !cards.get('preview-lin').watch.hidden");
     await evaluate("call.emit('data',{id:'preview-lin',name:'小林',data:{type:'state',screen:false,mic:true}})");
@@ -252,15 +338,69 @@ async function run() {
     await check('Four-person member lists stay in sync',"$('memberCount').textContent==='4' && document.querySelectorAll('#members .member').length===4 && cards.size===3");
     await evaluate("for(const id of ['preview-qing','preview-yuan']){call.emit('track',{id,name:call.peers.get(id).name,kind:'screen',stream:previewStream});call.emit('data',{id,name:call.peers.get(id).name,data:{type:'state',screen:true,sound:true,mic:true}});}display=previewStream;currentSource={type:'screen'};$('localVideo').srcObject=previewStream;syncControls()");
     await shot('17-four-shares');
+    await check('The focused stream remains larger than the other active streams',
+        "cards.get('preview-lin').video.offsetWidth>cards.get('preview-qing').video.offsetWidth*2 && cards.get('preview-qing').video.offsetWidth>0");
+    await evaluate("stageView.people.get('preview-qing').action.click()");
+    await check('Selecting a presenter changes the focus without replacing video',
+        "stageView.primary==='preview-qing' && cards.get('preview-qing').video.srcObject===previewStream && cards.get('preview-qing').video.offsetWidth>cards.get('preview-lin').video.offsetWidth");
+    await evaluate("$('layoutToggle').click()");
+    await shot('41-grid');
+    await check('Every tiled share has a visible and named focus action',
+        "[...document.querySelectorAll('.on-stage .focus-tile')].filter(b=>b.offsetWidth>0&&b.textContent).length===4");
+    await check('Even grid keeps all four live sources visible',
+        `[...$('screens').querySelectorAll('.on-stage video')].every(v=>v.offsetHeight>100 &&
+          Math.abs(v.offsetWidth-cards.get('preview-lin').video.offsetWidth)<=1 && v.srcObject===previewStream)`);
+    await evaluate("$('layoutToggle').click()");
     await check('Four shared screens retain separate controls',"document.querySelectorAll('.media-card.has-screen').length===3 && !$('localLive').hidden && $('screens').classList.contains('self-sharing') && document.querySelectorAll('.volume-control').length===6");
     await evaluate("cards.get('preview-qing').watch.click()");
     await check('Pausing one share leaves other shares playing', "!cards.get('preview-qing').video.srcObject && cards.get('preview-lin').video.srcObject===previewStream && cards.get('preview-yuan').video.srcObject===previewStream && $('localVideo').srcObject===previewStream");
     await evaluate("cards.get('preview-qing').watch.click()");
     await evaluate("display=null;currentSource=null;$('localVideo').srcObject=null;for(const id of ['preview-qing','preview-yuan'])call.emit('data',{id,name:call.peers.get(id).name,data:{type:'state',screen:false,mic:true}});syncControls()");
+    await evaluate("call.emit('data',{id:'preview-lin',name:'小林',data:{type:'state',screen:false,mic:true}})");
+    await shot('42-voice');
+    await evaluate("call.emit('data',{id:'preview-lin',name:'小林',data:{type:'state',screen:true,mic:true,sound:true}})");
     await shot('10-compact',1000,680);
     await evaluate("$('chatToggle').click()");await shot('11-compact-chat',1000,680);
     await check('Compact window can open chat without covering the call controls',"sidebarVisible() && $('chatToggle').getAttribute('aria-expanded')==='true' && $('rightSidebar').getBoundingClientRect().bottom<=document.querySelector('.call-controls').getBoundingClientRect().top+1");
     await check('Compact chat uses space alongside the shared screen', "cards.get('preview-lin').card.getBoundingClientRect().right<=$('rightSidebar').getBoundingClientRect().left");
+    await check('The visible 16:9 video measures at least 650px even with four members and chat',
+        `(()=>{const v=cards.get('preview-lin').video;return Math.min(v.clientWidth,v.clientHeight*16/9)>=650 &&
+           $('participants').children.length===4 && $('memberSection').hidden && !$('chatSection').hidden})()`);
+    await evaluate("stageView.people.get('preview-lin').name.click()");
+    await shot('43-mixer',1000,680);
+    await check('Open mixer leaves all shared screen controls reachable',
+        `['stageFull','stageWatch','stageMini','stageFile','stageControl'].every(id=>{
+            const el=$(id),r=el.getBoundingClientRect();
+            return r.width>0&&el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+        })`);
+    await check('Name opens the right pair of independent controls',
+        "stageView.mixing==='preview-lin' && $('mixPanel').querySelectorAll('input')[1].value==='40'");
+    await evaluate("$('mixPin').click();$('messages').dispatchEvent(new PointerEvent('pointerdown',{bubbles:true}))");
+    await check('Pinned mixer stays open', "!$('mixPanel').hidden");
+    await evaluate("$('mixPerson').value='preview-qing';$('mixPerson').dispatchEvent(new Event('change'));$('mixPin').click()");
+    await check('Mixer changes member without replacing saved controls',
+        "stageView.mixing==='preview-qing' && cards.get('preview-lin').card.querySelectorAll('input')[1].value==='40'");
+    await evaluate("document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))");
+    await check('First Escape closes the mixer only', "$('mixPanel').hidden && sidebarVisible()");
+    await evaluate("$('membersTab').click()");
+    await shot('44-members',1000,680);
+    await check('Member tab replaces the chat and contains every member',
+        "!$('memberSection').hidden && $('chatSection').hidden && $('members').children.length===4");
+    await check('Keyboard volume adjustment from members returns focus after closing',`(()=>{
+        const name=document.querySelector('#members [data-member=preview-lin] .member-name');
+        name.click();
+        const opened=stageView.mixing==='preview-lin'&&document.activeElement.matches('#mixPanel input');
+        $('mixClose').click();
+        return opened&&document.activeElement===name;
+    })()`);
+    await evaluate("$('navToggle').click()");
+    await shot('45-nav',1000,680);
+    await evaluate("document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))");
+    await check('Closing navigation keeps the selected member panel and video running',
+        "$('navToggle').getAttribute('aria-expanded')==='false' && sidebarVisible() && !$('memberSection').hidden && cards.get('preview-lin').video.srcObject===previewStream");
+    await evaluate("$('membersTab').dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowLeft',bubbles:true}))");
+    await check('Left arrow returns to room messages', "!$('chatSection').hidden && $('memberSection').hidden");
+
     await evaluate("document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))");
     await check('Escape dismisses the compact panel',"!sidebarVisible() && $('chatToggle').getAttribute('aria-expanded')==='false'");
     await evaluate("$('filesToggle').click()");
@@ -285,9 +425,22 @@ async function run() {
             const at={pointerId:19,clientX:rect.left+rect.width/2,clientY:rect.top+rect.height/2,button:0,bubbles:true};
             for(const type of ['pointerdown','pointerup'])surface.dispatchEvent(new PointerEvent(type,at));
             window.remotePreviewInputs=inputs;
+            const visibleStop=()=>{
+                const button=surface.querySelector('.overlay-stop'), rect=button.getBoundingClientRect();
+                return rect.width>0&&document.elementFromPoint(rect.left+rect.width/2,rect.top+rect.height/2)===button;
+            };
+            await toggleFullscreen(surface);
+            window.fullscreenStopAccessible=visibleStop();
+            await exitFullscreen();
+            await enterMini('preview-lin');
+            window.miniStopAccessible=visibleStop();
+            await native.mini(false);
+            restoreMiniView();
             await remoteSession.stopControl();
         }finally{call.sendControl=originalSend;}
     })()`);
+    await check('Ending collaboration remains reachable in fullscreen and mini and hides after stopping',
+        "fullscreenStopAccessible && miniStopAccessible && [...document.querySelectorAll('.overlay-stop')].every(b=>b.hidden)");
     await check('The first click after approval reaches the remote input channel',"remotePreviewInputs.filter(input=>input.type==='button').map(input=>input.action).join(',')==='down,up'");
     await evaluate("toast('未找到保存的输出设备，已切换为系统默认设备。',true)");
     await shot('20-device-feedback');
@@ -301,7 +454,7 @@ async function run() {
     await evaluate("document.querySelector('[data-type=window]').click()");
     await evaluate("document.querySelector('[data-type=window]').dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowLeft',bubbles:true}))");
     await check('Source tabs support keyboard navigation and clear a stale selection',"document.querySelector('[data-type=screen]').getAttribute('aria-selected')==='true' && sourceType==='screen' && !selectedSource && $('startShare').disabled");
-    await evaluate("$('shareDialog').close();cards.get('preview-lin').card.querySelector('.tile-mini').click()");await pause(300);
+    await evaluate("$('shareDialog').close();$('stageMini').click()");await pause(300);
     await shot('15-mini',640,520);
     const bounds=await evaluate(`JSON.stringify({size:[innerWidth,innerHeight],controls:[...cards.get('preview-lin').card.querySelectorAll('.volume-control')].map(el=>{const r=el.getBoundingClientRect();return {width:r.width,top:r.top,bottom:r.bottom}}),body:document.body.className})`);
     fs.writeFileSync(path.join(directory,'layout-check.json'),bounds);
@@ -311,9 +464,19 @@ async function run() {
     await evaluate("cards.get('preview-lin').watch.click()");
     await check('Returning from floating view retains the call and selected volumes',"!document.body.classList.contains('mini-mode') && joined && mixer.entries.get('preview-lin:voice').volume===1.75 && mixer.entries.get('preview-lin:sound').volume===.4");
     await check('Messages replace the empty state and remain text nodes',"!document.querySelector('#messages .chat-start') && document.querySelectorAll('#messages .message').length===2");
+    await evaluate(`for(const peer of call.peers.values()){
+        peer.channel={readyState:'open',send(value){
+            const data=JSON.parse(value);
+            if(data.type==='chat' && peer.id==='preview-lin')
+                queueMicrotask(()=>call.emit('data',{id:peer.id,name:peer.name,data:{type:'chat-ack',id:data.id}}));
+        }};
+        peer.identity ||= crypto.randomUUID();
+        peer.chatSession=crypto.randomUUID();
+    }`);
     await evaluate("$('chatInput').value='收到';$('chatInput').dispatchEvent(new Event('input'));");
     await check('A typed message enables sending', "!$('sendMessage').disabled");
     await evaluate("$('chatForm').requestSubmit()");
+    await check('Only confirmed peers count toward delivery', "$('messages').lastElementChild.querySelector('.delivery-status').textContent.includes('已送达 1/3')");
     await check('Send clears the draft and disables the empty composer', "$('sendMessage').disabled && !$('chatInput').value && $('messages').lastElementChild.querySelector('p').textContent==='收到'");
     await evaluate(`(async()=>{
         const blob=await new Promise(resolve=>previewCanvas.toBlob(resolve,'image/png'));
@@ -367,7 +530,7 @@ async function run() {
         peer.identity=contactFixture.self.id;
         peer.friendRequests=true;
         peer.channel={readyState:'open',send(value){window.contactWire=JSON.parse(value);}};
-        const avatar=cards.get(peer.id).card.querySelector('.media-caption .avatar');
+        const avatar=stageView.people.get(peer.id).avatar;
         avatar.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,clientX:500,clientY:400}));
     })()`);
     await check('Context-clicking a remote avatar opens Add Friend', "friendMenu.matches(':popover-open') && $('friendActionLabel').textContent==='添加好友'");
@@ -377,7 +540,7 @@ async function run() {
     await evaluate("(async()=>{await receiveFriendRequest({id:'preview-lin',data:{type:'friend-request',action:'answer',id:contactWire.id,code:contactFixture.code()}})})()");
     await check('The matching friend acceptance stores a callable contact', "phoneController.contacts.get(contactFixture.self.id)?.inbox===contactFixture.self.inbox");
     await evaluate(`{
-        const avatar=cards.get('preview-lin').card.querySelector('.media-caption .avatar');
+        const avatar=stageView.people.get('preview-lin').avatar;
         avatar.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,clientX:500,clientY:400}));
         friendAction.click();
         $('friendRemark').value='北京同学';
@@ -420,11 +583,163 @@ async function run() {
     await check('The room chat action returns from private messages to the original room chat',
         "$('directSection').hidden && !$('chatSection').hidden && $('messages').querySelectorAll('.message').length>=2");
     await check('No horizontal page overflow after native window transitions',"document.documentElement.scrollWidth===innerWidth");
-    fs.writeFileSync(path.join(directory,'verification.json'),JSON.stringify({passed:true,checks},null,2));
+    await evaluate(`(async()=>{
+        for(const id of [...call.peers.keys()]){
+            call.peers.delete(id);
+            call.emit('peerleft',{id});
+        }
+        call.socket={};joined=true;
+        window.auditStream=previewCanvas.captureStream(15);
+        auditStream.addTrack(previewAudio.createMediaStreamDestination().stream.getAudioTracks()[0]);
+        display=auditStream;currentSource={type:'screen'};localShareId=crypto.randomUUID();
+        $('localVideo').srcObject=display;soundEnabled=true;
+        await attachShare(display,++shareRevision);
+        call.emit('peerleft',{id:'first',replaced:true});
+    })()`);
+    await check('Signaling replacement keeps capture running','!shareHold && !!call.tracks.screen && !!call.tracks.sound');
+    await evaluate("call.emit('peerleft',{id:'last'})");
+    await check('Empty room immediately unbinds and disables both share tracks',
+        "!!shareHold && !call.tracks.screen && !call.tracks.sound && display.getTracks().every(t=>!t.enabled) && !$('shareHold').hidden");
+    await shot('39-share-pause',1050,720);
+    await check('Open chat does not intercept the pause and stop buttons at narrow widths',
+        `['resumeShare','endHeldShare'].every(id=>{
+            const r=$(id).getBoundingClientRect();
+            return r.width>0 && document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)===$(id);
+        })`);
+
+    await evaluate("shareHold.until=Date.now()+1000;$('resumeShare').click()");
+    await check('Extending the grace period cannot unmute the share','shareHold.until>Date.now()+55000 && !call.tracks.screen');
+    await evaluate(`call.peers.set('late',{id:'late',name:'小林',tx:{},pc:{close(){}}});call.emit('peer',{id:'late',name:'小林'})`);
+    await check('Joining during grace cannot receive screen or audio before confirmation',
+        "!!shareHold && !call.tracks.screen && !call.tracks.sound && $('resumeShare').textContent==='恢复共享'");
+    await evaluate("$('resumeShare').onclick()");
+    await check('Explicit resume reattaches both tracks',
+        "!shareHold && call.tracks.screen?.enabled && call.tracks.sound?.enabled");
+    await evaluate("call.peers.delete('late');call.emit('peerleft',{id:'late'});shareHold.until=Date.now()-1;paintShareHold()");
+    await check('Deadline releases capture without hanging up',
+        "joined && !display && !shareHold && auditStream.getTracks().every(t=>t.readyState==='ended')");
+    await evaluate(`(async()=>{
+        window.failedShare=previewCanvas.captureStream(15);
+        failedShare.addTrack(previewAudio.createMediaStreamDestination().stream.getAudioTracks()[0]);
+        display=failedShare;
+        await attachShare(display,++shareRevision);
+        const original=call.setTrack;
+        call.setTrack=async function(kind,...args){
+            await original.call(this,kind,...args);
+            if(kind==='screen')throw new Error('simulated sender failure');
+        };
+        try{await stopShare();}finally{call.setTrack=original;call.socket=null;}
+    })()`);
+    await check('Sender teardown failure still releases system sound and screen locally',
+        "joined && !display && !call.tracks.screen && !call.tracks.sound && failedShare.getTracks().every(t=>t.readyState==='ended')");
+    await check('Late capture permission cannot publish into a room emptied during the picker',
+        `(async()=>{
+            const late=previewCanvas.captureStream(15);
+            const audio=previewAudio.createMediaStreamDestination().stream.getAudioTracks()[0];
+            late.addTrack(audio);
+            try{
+                call.socket={};
+                navigator.mediaDevices.getDisplayMedia=async()=>{
+                    call.emit('peerleft',{id:'during-picker'});
+                    return late;
+                };
+                await capture({id:'screen:preview',type:'screen'},true);
+                return !display && !call.tracks.screen && !call.tracks.sound &&
+                    late.getTracks().every(t=>t.readyState==='ended');
+            }finally{
+                delete navigator.mediaDevices.getDisplayMedia;
+                late.getTracks().forEach(t=>t.stop());
+                call.socket=null;
+            }
+        })()`);
+    await check('Disconnecting the active microphone mutes voice without hanging up or opening another input',
+        `(async()=>{
+            const previous=settings.noiseMode;
+            const stream=previewAudio.createMediaStreamDestination().stream;
+            let opens=0;
+            try{
+                call.socket={};
+                settings.noiseMode='off';
+                navigator.mediaDevices.getUserMedia=async()=>{opens++;return stream;};
+                await toggleMic();
+                if(!rawMic||!call.tracks.voice)return false;
+                const mic=stream.getAudioTracks()[0];
+                mic.stop();mic.dispatchEvent(new Event('ended'));
+                return joined && micMuted && !rawMic && !call.tracks.voice && opens===1 && !$('inputNotice').hidden;
+            }finally{
+                delete navigator.mediaDevices.getUserMedia;
+                settings.noiseMode=previous;
+                call.socket=null;
+                stream.getTracks().forEach(t=>t.stop());
+            }
+        })()`);
+    await check('A missing saved microphone surfaces the recovery choice without trying the default',
+        `(async()=>{
+            const previous=settings.input;
+            let opens=0;
+            try{
+                call.socket={};settings.input='removed-input';
+                navigator.mediaDevices.getUserMedia=async({audio})=>{
+                    opens++;
+                    if(audio.deviceId?.exact!=='removed-input')throw Error('unexpected fallback');
+                    throw new DOMException('not found','NotFoundError');
+                };
+                await toggleMic();
+                return false;
+            }catch(e){
+                return e.name==='NotFoundError' && opens===1 && joined && !rawMic && $('settingsDialog').open && !$('inputNotice').hidden;
+            }finally{
+                delete navigator.mediaDevices.getUserMedia;
+                settings.input=previous;call.socket=null;
+                $('settingsDialog').close();
+            }
+        })()`);
+    await check('Wake refreshes devices without replacing the room or re-opening the mic',`(async()=>{
+        const socket={connected:false,active:false,connect(){this.attempts++;},attempts:0};
+        let scans=0;
+        const before=rawMic;
+        try{
+            call.socket=socket;
+            navigator.mediaDevices.enumerateDevices=async()=>{scans++;return [];};
+            wakeCall();
+            navigator.mediaDevices.dispatchEvent(new Event('devicechange'));
+            await new Promise(resolve=>setTimeout(resolve,650));
+            return scans===1 && socket.attempts===1 && call.socket===socket && rawMic===before;
+        }finally{delete navigator.mediaDevices.enumerateDevices;call.socket=null;}
+    })()`);
     await evaluate("previewAudio.close()");
     await evaluate("for(const peer of [...call.peers.values()])call.emit('peerleft',{id:peer.id});call.peers.clear();joined=false;syncControls();previewStream.getTracks().forEach(t=>t.stop())");
+    if(process.argv.includes('--soak')){
+        await check('100 repeated room visits release tracks, mixer nodes, chat retries, cursors and participant controls',`(async()=>{
+            call.leave();await mediaCleanup;
+            call.stats=async()=>[];
+            for(let i=0;i<100;i++){
+                const id='churn-'+i, name='测试成员';
+                const stream=previewCanvas.captureStream(2);
+                const track=stream.getVideoTracks()[0];
+                joined=true;display=stream;$('localVideo').srcObject=stream;syncControls();
+                call.peers.set(id,{id,name,identity:crypto.randomUUID(),chatSession:crypto.randomUUID(),
+                    channel:{readyState:'open',send(){}},pc:{close(){}}});
+                call.emit('peer',{id,name});
+                showMix(id);
+                remoteSession.showCursors(id,[{id:'host',name,x:.2,y:.4,color:'#319ecd'}]);
+                if(!roomChat.send('test',Date.now(),()=>{}))return false;
+                await new Promise(resolve=>setTimeout(resolve,300));
+                call.removePeer(id);
+                if(mixer.levels.size || volumeWidgets.size || peerVolumes.sessions.size || remoteTiles.size ||
+                   stageView.mixing || cards.size || $('mixPanel').querySelector('input'))throw Error('peer leaked at '+i);
+                call.leave();await mediaCleanup;
+                if(track.readyState!=='ended'||display||shareHold||shareLog.active.size||roomChat.pending.size ||
+                    roomChat.timer||remoteSession.hosts.size||stageView.people.size||document.querySelector('.coop-cursor'))
+                    throw Error('room leaked at '+i);
+            }
+            return true;
+        })()`);
+    }
+
     await win.loadURL('http://localhost:3038/native-test.html');
     await shot('18-audio-diagnostics');
+    fs.writeFileSync(path.join(directory,'verification.json'),JSON.stringify({passed:true,checks},null,2));
     console.log(JSON.stringify({ directory, baseline: false, bounds:JSON.parse(bounds) }));
     app.quit();
 }

@@ -106,3 +106,53 @@ test('automatic install checks for a new call after saving the upgrade backup', 
     assert.equal(invoke('restartForUpdate'),false);
     assert.deepEqual(effects,[]);
 });
+
+test('private drafts block manual and automatic restarts, including during backup',async()=>{
+    let busy=true;
+    const {context,invoke,effects,fire}=fixture({beforeUpdate:async()=>{busy=true;}});
+    context.directBusy=()=>busy;
+    await Promise.resolve();
+    await invoke('checkAutomaticUpdate()');
+    invoke('scheduleAutomaticInstall()');
+    assert.equal(fire(4000),false);
+    await invoke('installPreparedUpdate()');
+    assert.equal(effects.includes('install'),false);
+    busy=false;
+    await invoke('installPreparedUpdate(true)');
+    assert.ok(busy);
+    assert.equal(context.$('updateInstall').disabled,false);
+    assert.equal(context.restartForUpdate,false);
+    assert.equal(effects.includes('phone-stop'),false);
+});
+
+test('postpone cancels the current restart and allows manual install',async()=>{
+    const {context,invoke,effects,fire}=fixture();
+    await Promise.resolve();
+    await invoke('checkAutomaticUpdate()');
+    invoke('scheduleAutomaticInstall()');
+    context.$('updateLater').onclick();
+    invoke('scheduleAutomaticInstall()');
+    assert.equal(fire(4000),false);
+    assert.equal(context.$('updateBanner').hidden,true);
+    await invoke('installPreparedUpdate()');
+    assert.ok(effects.includes('install'));
+});
+
+test('an unreadable identity cannot overwrite the last usable update backup',async()=>{
+    let backups=0;
+    const {context,invoke,effects}=fixture({beforeUpdate:async()=>{backups++;}});
+    context.phoneController=null;
+    context.localStorage.setItem('friendsPhoneIdentity','{');
+    await Promise.resolve();
+    await invoke('checkAutomaticUpdate()');
+    await assert.rejects(invoke('installPreparedUpdate(true)'),/好友资料/);
+    assert.equal(backups,0);
+    assert.equal(effects.includes('install'),false);
+    context.confirm=()=>false;
+    await invoke('installPreparedUpdate()');
+    assert.equal(effects.includes('install'),false);
+    context.confirm=()=>true;
+    await invoke('installPreparedUpdate()');
+    assert.equal(backups,0);
+    assert.ok(effects.includes('install'));
+});

@@ -20,6 +20,7 @@ test('a share log persists ordered events with only anonymous, allowlisted field
     await Promise.all([
         logs.write([{ type: 'start', id, direction: 'receive', shareId: secret, capture: { surface: 'window', name: secret } }]),
         logs.write([{ type: 'sample', id, roomMembers: 2, peers: [{ peer: 1, name: secret, path: 'TURN 中继', relayProtocol: 'udp', rttMs: 42,
+            videoViewers:2, videoBudgetReason:'shared', deliveredFps:29.6, deliveredLoss:7, deliveredHeight:540, deliveredFreezeMs:560,
             media: [{ kind: 'screen', direction: 'receive', fps: 59, jitterBufferMs: 38, codec: 'video/H264', fmtp: secret }] }] }]),
         logs.write([{ type: 'mark', id, message: secret }]),
         logs.write([{type:'watch',id,peer:1,reason:'minimized'}, {type:'watch',id,peer:1,reason:'watching'},
@@ -35,6 +36,9 @@ test('a share log persists ordered events with only anonymous, allowlisted field
     assert.deepEqual(entries.map(entry => entry.type), ['start', 'sample', 'mark', 'watch', 'watch', 'route-result', 'end']);
     assert.equal(entries[1].peers[0].media[0].jitterBufferMs, 38);
     assert.equal(entries[1].peers[0].rttMs, 42);
+    const {videoViewers,videoBudgetReason,deliveredFps,deliveredLoss,deliveredHeight,deliveredFreezeMs}=entries[1].peers[0];
+    assert.deepEqual([videoViewers,videoBudgetReason,deliveredFps,deliveredLoss,deliveredHeight,deliveredFreezeMs],
+        [2,'shared',29.6,7,540,560]);
     assert.deepEqual(entries.slice(3,5).map(e=>e.reason), ['minimized','watching']);
     assert.equal(entries[5].before.fps,6);
     assert.equal(entries.at(-1).reason, 'app-quit');

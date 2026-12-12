@@ -6,23 +6,8 @@ const peerVolumes = new FriendsPeerAudio.Preferences(localStorage, () => toast('
 const volumeWidgets = new Map();
 let miniPeer = null;
 const initial={micGain:150,master:100,noiseMode:'auto',aec:true,autoGain:false,inputMode:'voice',shareAudioDefault:true,quality:'1920,1080,60,12',bitrate:12,mode:'balanced',codec:'auto',adaptive:true,input:'',output:''};
-let saved={};try{saved=JSON.parse(localStorage.getItem('friendsV2Settings')||'{}');}catch{}
-const settings={...initial,...saved};
-if (!localStorage.getItem('friendsVoiceNoiseProfile')) {
-    if (settings.noiseMode === 'rnnoise') settings.noiseMode = 'auto';
-    localStorage.setItem('friendsVoiceNoiseProfile', '1');
-    localStorage.setItem('friendsV2Settings', JSON.stringify(settings));
-}
-let changedVideoPreset = false;
-if (!localStorage.getItem('friends25VideoPreset')) {
-    if (typeof settings.quality === 'string' && settings.quality.startsWith('2560,1440')) {
-        settings.quality = '1920,1080,60,12';
-        changedVideoPreset = true;
-    }
-    localStorage.setItem('friends25VideoPreset', '1');
-    localStorage.setItem('friendsV2Settings', JSON.stringify(settings));
-}
-if(!localStorage.getItem('friendsV21VideoProfile')){if(settings.mode==='motion')settings.mode='balanced';localStorage.setItem('friendsV21VideoProfile','1');localStorage.setItem('friendsV2Settings',JSON.stringify(settings));}
+const preferences=FriendsPreferences.load(localStorage,initial);
+const {settings,changedVideoPreset}=preferences;
 let joined=false,rawMic=null,display=null,currentSource=null,micMuted=true,deafened=false,soundEnabled=true,pttPressed=false,statsBusy=false,toastTimer,sourceType='screen',sourceList=[],selectedSource=null,desktopInfo=null,fullscreenArea=null,recentStats=[];
 let mediaCleanup=Promise.resolve();
 let microphoneRequest=null;
@@ -36,6 +21,7 @@ const shareLog = new ShareLog(native?.shareLogs, error => {
     toast('共享日志写入失败，请检查客户端目录的写入权限和磁盘空间。');
 });
 let localShareId = null;
+let shareRevision=0, capturePending=false, shareHold=null;
 const query=new URLSearchParams(location.search);
 $('room').value=query.get('room')||localStorage.getItem('friendsPinnedRoom')||'';
 $('name').value=localStorage.getItem('friendsV2Name')||'同学';
@@ -52,7 +38,7 @@ const roomBoot=fetch('room-defaults.json').then(r=>{if(!r.ok)throw new Error('�
     $('room').value=FriendsRooms.chooseRoom(query.get('room'),localStorage.getItem('friendsPinnedRoom'),data.id);
     return data;
 });
-function save(){localStorage.setItem('friendsV2Settings',JSON.stringify(settings));}
+function save(){FriendsPreferences.save(localStorage,preferences);}
 const diagnostic=(area,event,error,context)=>window.FriendsDiagnostics?.record(area,event,error,context);
 function toast(message,offerLog=false){
     $('toastMessage').textContent=message;
@@ -103,6 +89,7 @@ function syncControls(){
     if(rawMic&&settings.inputMode==='ptt'&&!micMuted) $('mic').title='按住空格说话 · Ctrl+Shift+M';
     $('myState').textContent=!joined?'离线':deafened?'耳机静音':off?'麦克风静音':'语音已连接';
     for(const id of ['deafen','miniDeafen']){$(id).classList.toggle('muted-button',deafened);$(id).setAttribute('aria-label',deafened?'取消耳机静音':'耳机静音');$(id).title=$(id).getAttribute('aria-label')+' · Ctrl+Shift+D';}
+    buttonIcon('share',display?'stop':'screen');
     $('share').classList.toggle('share-on',!!display);$('share').title=display?'停止屏幕共享':'共享屏幕';$('share').setAttribute('aria-label',display?'停止屏幕共享':'共享屏幕');
     $('shareSound').classList.toggle('muted-button',!soundEnabled);$('shareSound').title=soundEnabled?'共享声音：开启':'共享声音：静音';buttonIcon('shareSound',soundEnabled?'speaker':'speakerOff');$('shareSound').setAttribute('aria-label',soundEnabled?'静音共享声音':'开启共享声音');
     for(const id of ['mic','miniMic','share','shareSound','deafen','miniDeafen'])$(id).disabled=!joined;
@@ -112,11 +99,14 @@ function syncControls(){
     for(const id of ['deafen','miniDeafen'])$(id).setAttribute('aria-pressed',String(deafened));
     $('share').setAttribute('aria-pressed',String(!!display));
     $('shareSound').setAttribute('aria-pressed',String(soundEnabled));
-    $('localStop').hidden=!display;$('changeShare').hidden=!display;$('localLive').hidden=!display;$('localEmpty').hidden=!!display;$('captureStats').hidden=!display;
+    $('shareSound').disabled=!joined||!!shareHold;
+    $('localLive').classList.toggle('paused',!!shareHold);
+    $('localLive').textContent=shareHold?'共享已暂停':'正在共享';
+    $('localStop').hidden=!display;$('changeShare').hidden=!display||!!shareHold;$('localLive').hidden=!display;$('localEmpty').hidden=!!display;$('captureStats').hidden=!display||!!shareHold;
     renderMembers();
 }
 function publish(speaking = false) {
-    const screen = !!display && !!localShareId;
+    const screen = !!display && !!localShareId && !shareHold;
     call.sendData({ type: 'state', mic: !!rawMic && !effectiveMuted(), screen,
         shareId: screen ? localShareId : undefined, sound: screen && soundEnabled,
         deafened, speaking: speaking === true });
@@ -140,51 +130,42 @@ function displayPeerName(id, original) {
     const identity = call.peers.get(id)?.identity;
     return typeof phoneController !== 'undefined' && phoneController?.contacts.get(identity)?.name || original;
 }
-function layoutMedia(){
-    if(document.body.classList.contains('mini-mode'))return;
-    const scroll=document.querySelector('.call-scroll');
-    const welcome=document.querySelector('.call-welcome');
-    const padding=parseFloat(getComputedStyle(scroll).paddingTop)+parseFloat(getComputedStyle(scroll).paddingBottom);
-    const screens=$('screens');
-    const watching='.has-screen:not(.watch-paused)';
-    const shared=screens.querySelectorAll(watching).length;
-    const single=shared+Number(!!display)===1;
-    screens.classList.toggle('single-share',single);
-    const rowGap=parseFloat(getComputedStyle(screens).rowGap);
-    const count=cards.size+(display?1:0);
-    const columns=getComputedStyle(screens).gridTemplateColumns.split(' ').length;
-    const rows=single?1:Math.max(1,Math.ceil(count/columns));
-    const local=screens.querySelector('.local-card');
-    const card=screens.querySelector(watching) || (display?local:[...cards.values()][0]?.card) || local;
-    const chrome=(card?.querySelector('.media-caption')?.offsetHeight||0)+(card?.querySelector('.tile-mixer')?.offsetHeight||0)+2;
-    const voiceCard=single && [...cards.values()].find(item=>!item.card.matches(watching))?.card;
-    const voices=voiceCard?Math.ceil((cards.size-shared)/columns)*(voiceCard.offsetHeight+rowGap):0;
-    const remote=$('remotePanel');
-    const outer=el=>el.offsetHeight?el.offsetHeight+parseFloat(getComputedStyle(el).marginBlockEnd)+parseFloat(getComputedStyle(el).marginBlockStart):0;
-    const space=scroll.clientHeight-padding-outer(welcome)-outer(remote)-voices;
-    screens.style.setProperty('--media-max-height',Math.max(100,Math.floor((space-rowGap*(rows-1))/rows-chrome))+'px');
-}
 new ResizeObserver(([entry])=>{
     document.querySelector('.shell').style.setProperty('--dock-height',entry.borderBoxSize[0].blockSize+'px');
 }).observe(document.querySelector('.call-controls'));
 new ResizeObserver(layoutMedia).observe(document.querySelector('.call-scroll'));
+let rosterSignature;
 function renderMembers(){
     $('screens').classList.toggle('has-peers',cards.size>0);
     $('screens').dataset.peers=String(cards.size);
     $('screens').classList.toggle('self-sharing',!!display);
-    requestAnimationFrame(layoutMedia);
+
     const names=[...(joined?[{id:'me',name:$('name').value||'我',own:true,mic:!!rawMic&&!effectiveMuted(),deafened}]:[]),...[...call.peers.values()].map(p=>({id:p.id,name:displayPeerName(p.id,p.name),...peerState.get(p.id)}))];
+    updateStage(names);
+    $('myName').textContent=$('name').value||'同学';$('myAvatar').textContent=Array.from($('name').value||'我')[0];
+    // Voice activity must not replace the focused member button or a live drop target.
+    const signature=JSON.stringify(names.map(p=>[p.id,p.name,p.mic,p.deafened]));
+    if(signature===rosterSignature){
+        names.forEach((person,i)=>$('members').children[i].classList.toggle('speaking',!!person.speaking));
+        return;
+    }
+    rosterSignature=signature;
     $('memberCount').textContent=String(names.length);$('members').replaceChildren();$('channelMembers').replaceChildren();
     for(const person of names){
         const row=document.createElement('div');row.className='member'+(person.speaking?' speaking':'');row.dataset.member=person.id;
-        const name=document.createElement('span');name.className='member-name';name.textContent=person.name+(person.own?'（你）':'');
+        const name=document.createElement(person.own?'span':'button');name.className='member-name';name.textContent=person.name+(person.own?'（你）':'');
         const state=document.createElement('span');state.className='member-state';state.innerHTML=person.deafened?icon('headphones'):person.mic===false?icon('micOff'):'';
-        if(!person.own&&typeof bindFileTarget==='function')bindFileTarget(row,person.id,person.name);
+        if(!person.own){
+            name.title='调节 '+person.name+' 的音量';
+            name.setAttribute('aria-controls','mixPanel');
+            name.onclick=e=>showMix(person.id,e);
+            if(typeof bindFileTarget==='function')bindFileTarget(row,person.id,person.name);
+        }
         row.append(makeAvatar(person.name,true,person.own?null:person.id),name,state);$('members').append(row);
         const small=document.createElement('div');small.className='channel-member';if(!person.own&&typeof bindFileTarget==='function')bindFileTarget(small,person.id,person.name);small.append(makeAvatar(person.name,true,person.own?null:person.id));const text=document.createElement('span');text.textContent=person.name;small.append(text);$('channelMembers').append(small);
     }
     if(!names.length){const hint=document.createElement('p');hint.className='member-empty';hint.textContent='进入房间后，朋友会出现在这里。';$('members').append(hint);const channelHint=document.createElement('p');channelHint.textContent='尚未加入';$('channelMembers').append(channelHint);}
-    $('myName').textContent=$('name').value||'同学';$('myAvatar').textContent=Array.from($('name').value||'我')[0];
+
 }
 function joinDialog(advanced=false){$('roomAdvanced').open=advanced;$('roomDialog').showModal();}
 async function quickJoin(mode='manual'){await roomBoot;if(!localStorage.getItem('friendsV2Name'))return joinDialog(false);await joinRoom(mode);}
@@ -264,6 +245,7 @@ function signalTrend(peer, sample, now = Date.now()) {
 function measuredLoss(peer) {
     const losses = peer.media.map(m => m.lossMeasured ? m.loss : m.remoteLossFresh ? m.remoteLoss : null)
         .filter(Number.isFinite);
+    if (Number.isFinite(peer.deliveredLoss)) losses.push(peer.deliveredLoss);
     return losses.length ? Math.max(...losses) : null;
 }
 function renderNetworkStatus() {
@@ -311,6 +293,7 @@ function renderNetworkStatus() {
         description = grade + ' · ' + measurement;
     }
     $('connectionLabel').textContent = title;
+    $('connectionLabel').dataset.short = title.endsWith('直连') ? '直连' : title.includes('路中继') ? '中继' : title;
     meter.dataset.level = String(level);
     meter.title = [title, description, '点击查看详情'].filter(Boolean).join(' · ');
     meter.setAttribute('aria-label', ['网络详情', title, level ? level + '/4 格' : '', description].filter(Boolean).join('，'));
@@ -340,12 +323,60 @@ for (const event of ['peer', 'connection', 'peer-detached']) call.addEventListen
 call.addEventListener('error',e=>reportError('peer',e.detail.error||e.detail.message,e.detail.message,{attempt:roomAttempt}));
 call.addEventListener('warning',e=>reportError('peer',e.detail.message,e.detail.message,{attempt:roomAttempt}));
 call.addEventListener('left',()=>{diagnostic('room','left',null,{attempt:roomAttempt});joined=false;recentStats=[];$('join').disabled=false;renderNetworkStatus();$('welcomeTitle').textContent='准备加入房间';mediaCleanup=releaseMedia();mediaCleanup.catch(error=>reportError('room',error));syncControls();});
+let deviceScan=0;
+let missingInput=false;
+function showInputNotice(missing,disconnected=false){
+    missingInput=missing;
+    $('inputNotice').hidden=!missing&&!disconnected;
+    $('inputNoticeText').textContent=disconnected?'麦克风已断开，已静音。请选择设备后再开麦。':'未找到上次使用的麦克风。';
+    $('useDefaultMic').hidden=!settings.input;
+}
+$('useDefaultMic').onclick=()=>{
+    if(microphoneRequest)return toast('正在连接麦克风，请稍后再试。');
+    $('input').value='';
+    $('input').dispatchEvent(new Event('change'));
+    if(!rawMic)toast('已选择系统默认麦克风，点开麦后生效。');
+};
+let recoveryScan;
+function refreshDevices(){
+    clearTimeout(recoveryScan);
+    recoveryScan=setTimeout(()=>run(async()=>{
+        const socket=call.socket;
+        await enumerate();
+        if(joined && socket===call.socket && settings.output && $('output').selectedOptions[0]?.disabled)
+            await configureOutput(socket);
+    },'microphone'),500);
+}
+navigator.mediaDevices?.addEventListener?.('devicechange',refreshDevices);
+function wakeCall(){
+    refreshDevices();
+    if(!joined || !call.socket)return;
+    if(call.socket.connected===false && !call.socket.active)call.socket.connect?.();
+    for(const peer of call.peers.values()){
+        if(['disconnected','failed'].includes(peer.pc?.connectionState))call.scheduleRecovery(peer,0);
+    }
+    for(const ctx of [mixer.context,voice.context]){
+        if(ctx?.state==='suspended')void ctx.resume().catch(error=>diagnostic('audio-output','error',error));
+    }
+    roomChat.flush();
+}
+native?.onResume?.(wakeCall);
+window.addEventListener('online',wakeCall);
 async function enumerate(){
+    const scan=++deviceScan;
     const devices=await navigator.mediaDevices.enumerateDevices();
+    if(scan!==deviceScan)return;
     for(const [id,kind,label] of [['input','audioinput','系统默认麦克风'],['output','audiooutput','系统默认扬声器']]){
         const select=$(id),current=settings[id];select.replaceChildren(new Option(label,''));
         for(const device of devices.filter(d=>d.kind===kind&&d.deviceId!=='default'))select.add(new Option(device.label||label,device.deviceId));
-        if([...select.options].some(o=>o.value===current))select.value=current;
+        const missing=!!current&&![...select.options].some(o=>o.value===current);
+        if(missing){
+            const option=new Option(id==='input'?'原麦克风不可用':'原输出设备不可用',current);
+            option.disabled=true;
+            select.add(option);
+        }
+        select.value=current;
+        if(id==='input')showInputNotice(missing);
     }
 }
 async function acquireMic(socket=call.socket){
@@ -368,7 +399,18 @@ async function openRoomMic(socket){
     const current=()=>joined&&call.socket===socket;
     const constraints={echoCancellation:settings.aec?{ideal:'all'}:false,noiseSuppression:settings.noiseMode==='browser',autoGainControl:settings.autoGain,channelCount:1,sampleRate:{ideal:48000}};
     if(settings.input)constraints.deviceId={exact:settings.input};
-    const next=await navigator.mediaDevices.getUserMedia({audio:constraints,video:false}),previous=rawMic;
+    let next;
+    try {
+        next=await navigator.mediaDevices.getUserMedia({audio:constraints,video:false});
+    } catch(error) {
+        if(current()&&settings.input&&['NotFoundError','OverconstrainedError'].includes(error.name)){
+            showInputNotice(true);
+            if(!$('settingsDialog').open&&!document.querySelector('dialog[open]'))openSettings('audio');
+            throw new DOMException('原麦克风不可用，请选择设备或使用系统默认麦克风。',error.name);
+        }
+        throw error;
+    }
+    const previous=rawMic;
     if(!current()){next.getTracks().forEach(track=>track.stop());return;}
     try{
         const updateNoiseStatus = mode => {
@@ -387,11 +429,23 @@ async function openRoomMic(socket){
         });
         if(!current()){next.getTracks().forEach(track=>track.stop());await voice.stop();return;}
         rawMic=next;
+        const inputTrack=next.getAudioTracks()[0];
+        inputTrack.onended=()=>{
+            if(!current()||rawMic!==next)return;
+            rawMic=null;
+            micMuted=true;
+            void call.setTrack('voice',null).catch(error=>diagnostic('microphone','error',error));
+            void voice.stop().catch(error=>diagnostic('microphone','error',error));
+            applyMute();
+            showInputNotice(!!settings.input,true);
+            toast('麦克风已断开，已静音。请在语音设置中选择设备后再开麦。');
+        };
+        if(inputTrack.readyState==='ended')throw new Error('麦克风已断开。');
         await call.setTrack('voice',output.getAudioTracks()[0],output);previous?.getTracks().forEach(t=>t.stop());
-        if(!current())return;
+        if(!current()||rawMic!==next)return;
         updateNoiseStatus(voice.mode);
         if (voice.fallback) reportNoiseFallback(voice.mode);
-        await enumerate();if(current())applyMute();
+        await enumerate().catch(error=>diagnostic('microphone','error',error));if(current())applyMute();
     }catch(error){
         next.getTracks().forEach(t=>t.stop());previous?.getTracks().forEach(t=>t.stop());
         if(rawMic===next||rawMic===previous)rawMic=null;
@@ -404,50 +458,143 @@ async function toggleMic(){if(!joined)return joinDialog();if(!rawMic){micMuted=f
 for(const id of ['mic','miniMic'])$(id).onclick=()=>run(toggleMic,'microphone');
 function toggleDeafen(){if(!joined)return;deafened=!deafened;applyMute();}
 for(const id of ['deafen','miniDeafen'])$(id).onclick=toggleDeafen;
-async function stopShare(reason = 'stopped') {
-    // Clear viewer overlays and revoke host permission even if native cleanup reports an error.
-    const stopRemote = await Promise.allSettled([
-        native?.remote?.shareEnded(),
-        typeof remoteSession !== 'undefined' ? remoteSession.stop('share-stopped') : null,
+function endCapture(stream) {
+    for (const track of stream?.getTracks() || []) {
+        track.onended=null;
+        track.stop();
+    }
+}
+
+function clearShareHold() {
+    if (shareHold) clearInterval(shareHold.timer);
+    shareHold=null;
+    $('shareHold').hidden=true;
+}
+
+async function stopShare(reason='stopped') {
+    // Stop locally before any fallible IPC, network or DOM work.
+    ++shareRevision;
+    endCapture(display);
+    display=null;
+    currentSource=null;
+    localShareId=null;
+    const cleanup=Promise.allSettled([
+        call.setTrack('screen',null), call.setTrack('sound',null),
+        native?.remote?.shareEnded(), remoteSession.stop('share-stopped')
     ]);
-    for(const result of stopRemote)if(result.status==='rejected')diagnostic('remote','error',result.reason);
-    const old = display;
-    display = null;
-    currentSource = null;
-    localShareId = null;
-    shareLog.end(null, reason);
+    clearShareHold();
+    shareLog.end(null,reason);
     syncShareLogControls();
-    await call.setTrack('screen', null);
-    await call.setTrack('sound', null);
-    old?.getTracks().forEach(track => { track.onended = null; track.stop(); });
-    $('localVideo').srcObject = null;
-    $('captureStats').textContent = '';
+    $('localVideo').srcObject=null;
+    $('captureStats').textContent='';
     syncControls();
     publish();
+    (await cleanup).forEach((result,i)=>{
+        if(result.status==='rejected')diagnostic(i<2?'screen':'remote','error',result.reason);
+    });
 }
+
+function paintShareHold() {
+    if(!shareHold)return;
+    const seconds=Math.ceil((shareHold.until-Date.now())/1000);
+    if(seconds<=0){
+        void run(()=>stopShare('empty-room'),'screen');
+        toast('空房保护已结束共享，语音房仍保留。');
+        return;
+    }
+    $('shareHoldText').textContent=(call.peers.size?'有成员加入，画面和系统声仍暂停':'房间只剩你，已暂停共享')+' · '+seconds+' 秒后停止';
+    $('resumeShare').textContent=call.peers.size?'恢复共享':'继续等待';
+}
+
+function holdEmptyShare() {
+    if(!joined||!call.socket||shareHold||call.peers.size)return;
+    if(!display){
+        if(capturePending)++shareRevision;
+        return;
+    }
+    // Drop the outgoing slots synchronously, before a new offer can bind them.
+    ++shareRevision;
+    for(const track of display.getTracks())track.enabled=false;
+    shareHold={until:Date.now()+60000,timer:setInterval(paintShareHold,1000)};
+    void Promise.allSettled([call.setTrack('screen',null),call.setTrack('sound',null),remoteSession.stop('empty-room')]);
+    $('shareHold').hidden=false;
+    paintShareHold();
+    syncControls();
+}
+
+$('resumeShare').onclick=()=>run(async()=>{
+    if(!display||!shareHold)return;
+    if(Date.now()>=shareHold.until)return paintShareHold();
+    if(!call.peers.size){
+        shareHold.until=Date.now()+60000;
+        return paintShareHold();
+    }
+    const stream=display;
+    clearShareHold();
+    const revision=++shareRevision;
+    try {
+        await attachShare(stream,revision);
+        if(revision!==shareRevision)return;
+        syncControls();
+        publish();
+    } catch(error) {
+        if(display===stream&&revision===shareRevision)await stopShare();
+        throw error;
+    }
+},'screen');
+$('endHeldShare').onclick=()=>run(stopShare,'screen');
+call.addEventListener('peerleft',({detail})=>{
+    if(!detail.replaced)holdEmptyShare();
+    paintShareHold();
+});
+call.addEventListener('peer',paintShareHold);
+
+async function attachShare(stream,revision) {
+    const video=stream.getVideoTracks()[0],audio=stream.getAudioTracks()[0];
+    if(!video||video.readyState==='ended')throw new Error('共享来源已关闭，请重新选择。');
+    video.enabled=true;
+    if(audio)audio.enabled=soundEnabled;
+    await Promise.all([
+        call.setTrack('screen',video,new MediaStream([video])),
+        call.setTrack('sound',audio||null,audio?new MediaStream([audio]):null)
+    ]);
+    if(revision!==shareRevision)return;
+    await call.updateQuality(quality());
+}
+
 async function capture(source,withAudio){
     if(!native)throw new Error('整屏与窗口防回音需要独立桌面客户端，请双击新版 Start-Friends.cmd。');
+    if(capturePending||!joined||shareHold)return;
     const build=Number((desktopInfo?.windows||'').split('.')[2]);if(build&&build<20348)throw new Error('此防回音采集方式需要 Windows 11。');
-    await native.selectSource(source.id,withAudio);
-    const options=FriendsMedia.displayConstraints(quality());if(!withAudio)options.audio=false;
-    const next=await navigator.mediaDevices.getDisplayMedia(options),audio=next.getAudioTracks()[0],video=next.getVideoTracks()[0];
+    const revision=++shareRevision;
+    capturePending=true;
+    let next;
     try{
+        await native.selectSource(source.id,withAudio);
+        if(revision!==shareRevision)return;
+        const options=FriendsMedia.displayConstraints(quality());if(!withAudio)options.audio=false;
+        next=await navigator.mediaDevices.getDisplayMedia(options);
+        if(revision!==shareRevision){endCapture(next);return;}
+        const audio=next.getAudioTracks()[0],video=next.getVideoTracks()[0];
         if(withAudio&&!audio)throw new Error('未能获取系统声音，请重新选择共享内容。');
-        if(audio){
-            // Own-audio exclusion is chosen when the loopback device is opened.
-            // Chromium reports it in settings but cannot reapply it as an exact
-            // runtime constraint. Reject an unconfirmed initial device instead.
-            if(audio.getSettings().restrictOwnAudio!==true)throw new Error('音频引擎未确认排除客户端声音，本次共享已取消以避免回音。');
-            audio.enabled=soundEnabled;
-        }
-        const old=display;display=next;currentSource=source;
-        await call.setTrack('screen',video,new MediaStream([video]));await call.setTrack('sound',audio||null,audio?new MediaStream([audio]):null);await call.updateQuality(quality());
-        old?.getTracks().forEach(t=>{t.onended=null;t.stop();});
-        $('localVideo').srcObject=new MediaStream([video]);video.onended=()=>run(()=>stopShare('source-ended'));
-        localShareId = shareLog.startLocal(shareCapture(), quality());
+        // Own-audio exclusion must be confirmed on the initial loopback device.
+        if(audio&&audio.getSettings().restrictOwnAudio!==true)throw new Error('音频引擎未确认排除客户端声音，本次共享已取消以避免回音。');
+        endCapture(display);
+        display=next;
+        currentSource=source;
+        video.onended=()=>{if(display===next)run(()=>stopShare('source-ended'),'screen');};
+        $('localVideo').srcObject=new MediaStream([video]);
+        localShareId=shareLog.startLocal(shareCapture(),quality());
         syncShareLogControls();
-        syncControls();publish();
-    }catch(error){next.getTracks().forEach(t=>t.stop());throw error;}
+        await attachShare(next,revision);
+        if(revision!==shareRevision)return;
+        syncControls();
+        publish();
+    }catch(error){
+        if(next!==display)endCapture(next);
+        if(revision===shareRevision)await stopShare();
+        throw error;
+    }finally{capturePending=false;}
 }
 function renderSources(){
     $('sources').replaceChildren();for(const source of sourceList.filter(s=>s.type===sourceType)){
@@ -479,6 +626,7 @@ for(const button of document.querySelectorAll('[data-type]'))button.onclick=()=>
 };
 $('startShare').onclick=()=>run(async()=>{if(!selectedSource)return;const source=selectedSource;soundEnabled=$('shareAudioDefault').checked;settings.shareAudioDefault=soundEnabled;save();$('shareDialog').close();await capture(source,soundEnabled);},'screen');
 $('shareSound').onclick=()=>run(async()=>{
+    if(shareHold)return;
     const previous=soundEnabled;soundEnabled=!soundEnabled;
     try{
         if(display){const track=display.getAudioTracks()[0];if(track)track.enabled=soundEnabled;else if(soundEnabled&&currentSource)await capture(currentSource,true);}
@@ -490,21 +638,30 @@ async function releaseMedia(){
     shareLog.endAll('room-left');
     localShareId = null;
     syncShareLogControls();
-    await native?.remote?.shareEnded();
-    const old=display;display=null;currentSource=null;old?.getTracks().forEach(t=>{t.onended=null;t.stop();});
+    ++shareRevision;
+    endCapture(display);
+    display=null;
+    currentSource=null;
+    clearShareHold();
+    void native?.remote?.shareEnded().catch(error=>diagnostic('remote','error',error));
     rawMic?.getTracks().forEach(t=>t.stop());rawMic=null;await voice.stop();await mixer.stop();
     micMuted=true;deafened=false;pttPressed=false;$('localVideo').srcObject=null;
     for(const kind of FriendsMedia.KINDS){call.tracks[kind]=null;call.streams[kind]=null;}
     syncControls();
 }
-async function leaveRoom(){await stopShare();await call.setTrack('voice',null);call.leave();await mediaCleanup;}
+async function leaveRoom(){
+    const results=await Promise.allSettled([stopShare(),call.setTrack('voice',null)]);
+    for(const r of results)if(r.status==='rejected')diagnostic('room','error',r.reason);
+    call.leave();
+    await mediaCleanup;
+}
 $('leave').onclick=()=>run(leaveRoom);
 async function invite(){await roomBoot;const room=$('room').value.trim();const text=FriendsRooms.inviteUrl(room);if(native)await native.clipboard(text);else await navigator.clipboard.writeText(text);toast('已复制邀请链接。发给朋友打开，就会带入同一个房间号。');}
 for(const id of ['invite','headerInvite','emptyInvite'])$(id).onclick=()=>run(invite);
 function renderLobbyOptions(){
     $('lobbyMicMode').textContent=$('inputMode').selectedOptions[0]?.textContent || '语音活动';
     const [,height,fps]=$('quality').value.split(',');
-    $('lobbyQuality').textContent=height && fps ? height+'p · '+fps+' 帧' : '自定义';
+    $('lobbyQuality').textContent=height && fps ? height+'p · 目标 '+fps+' 帧' : '自定义';
 }
 renderLobbyOptions();
 for(const id of ['inputMode','quality']) $(id).addEventListener('change',renderLobbyOptions);
@@ -524,7 +681,23 @@ function settingsTab(tab){
 for(const button of document.querySelectorAll('[data-tab]'))button.onclick=()=>settingsTab(button.dataset.tab);
 $('micGain').oninput=()=>{settings.micGain=Number($('micGain').value);$('micGainValue').textContent=settings.micGain+'%';voice.setGain(settings.micGain);save();};
 $('master').oninput=()=>{settings.master=Number($('master').value);$('masterValue').textContent=settings.master+'%';mixer.masterVolume(settings.master);save();};
-for(const id of ['noiseMode','aec','autoGain','input'])$(id).onchange=()=>run(async()=>{settings[id]=$(id).type==='checkbox'?$(id).checked:$(id).value;save();if(rawMic)await acquireMic();});
+for(const id of ['noiseMode','aec','autoGain','input'])$(id).onchange=()=>run(async()=>{
+    if(microphoneRequest){
+        if($(id).type==='checkbox')$(id).checked=settings[id];else $(id).value=settings[id];
+        return toast('正在连接麦克风，请稍后再试。');
+    }
+    const previous=settings[id];
+    settings[id]=$(id).type==='checkbox'?$(id).checked:$(id).value;
+    if(id==='input')showInputNotice(false);
+    try { if(rawMic)await acquireMic(); }
+    catch(error){
+        settings[id]=previous;
+        if($(id).type==='checkbox')$(id).checked=previous;else $(id).value=previous;
+        void run(enumerate,'microphone');
+        throw error;
+    }
+    save();
+},'microphone');
 $('output').onchange=()=>run(async()=>{settings.output=$('output').value;save();await configureOutput();});
 $('inputMode').onchange=()=>{settings.inputMode=$('inputMode').value;pttPressed=false;save();applyMute();};
 for(const id of ['quality','bitrate','mode','codec','adaptive'])$(id).onchange=()=>run(async()=>{if(id==='quality')$('bitrate').value=$('quality').value.split(',')[3];for(const key of ['quality','bitrate','mode','codec'])settings[key]=$(key).value;settings.adaptive=$('adaptive').checked;save();await call.updateQuality(quality());});
@@ -597,6 +770,13 @@ function peerCard({id,name}){
     if(typeof bindFileTarget==='function'){bindFileTarget(card,id,name);const send=document.createElement('button');send.className='send-file';send.textContent='发送文件';send.onclick=()=>pickPeerFiles(id);caption.append(send);}
     const controls=document.createElement('div');controls.className='tile-mixer';controls.append(volumeControl('语音音量',id,'voice'),volumeControl('共享声音',id,'sound'));
     card.append(area,caption,controls);$('screens').append(card);const item={card,area,video,placeholder,live,status,watch,username,placeholderName:title,stream:null,watchPaused:false};cards.set(id,item);
+    const focus=document.createElement('button');
+    focus.className='focus-tile';
+    focus.title='设为主画面';
+    focus.setAttribute('aria-label','设为主画面');
+    focus.innerHTML=icon('pin');
+    focus.onclick=()=>focusStage(id);
+    area.append(focus);
     video.ondblclick=()=>run(()=>toggleFullscreen(area));return item;
 }
 let viewerMinimized = false;
@@ -671,13 +851,15 @@ async function toggleWatching(id) {
         if (fullscreenArea === item.area) await exitFullscreen();
         if (miniPeer === id) { await native.mini(false); restoreMiniView(); }
     }
-    layoutMedia();
+    renderMembers();
 }
 async function enterMini(peer) {
     if (!native?.mini) throw new Error('请使用 2.5 桌面版的小窗功能');
     if (!cards.has(peer)) return;
     if (fullscreenArea) await exitFullscreen();
     await native.mini(true);
+    closeMix();
+    closeStats();
     miniPeer = peer;
     for (const [id, item] of cards) item.card.classList.toggle('mini-target', id === peer);
     document.body.classList.add('mini-mode');
@@ -690,12 +872,14 @@ function restoreMiniView() {
     for (const item of cards.values()) item.card.classList.remove('mini-target');
     $('miniReturn').hidden = true;
     updateRemoteViews();
+    layoutMedia();
 }
 $('miniReturn').onclick = () => run(async () => { await native.mini(false); restoreMiniView(); });
 native?.onMini?.(enabled => { if (!enabled) restoreMiniView(); });
 async function exitFullscreen(){const active=fullscreenArea;fullscreenArea=null;active?.classList.remove('fullscreen-media');updateRemoteViews();if(document.fullscreenElement)await document.exitFullscreen();if(native?.fullscreen)await native.fullscreen(false);}
 async function toggleFullscreen(area){
     if (miniPeer !== null) { await native.mini(false); restoreMiniView(); }
+    closeMix();closeStats();
     if(fullscreenArea===area)return exitFullscreen();fullscreenArea?.classList.remove('fullscreen-media');fullscreenArea=area;area.classList.add('fullscreen-media');
     try{if(native?.fullscreen)await native.fullscreen(true);else await area.requestFullscreen();}
     catch(error){area.classList.remove('fullscreen-media');fullscreenArea=null;throw error;}
@@ -719,7 +903,7 @@ call.addEventListener('track',event=>{
     });
 });
 call.addEventListener('peerleft',event=>{const id=event.detail.id;if(miniPeer===id)run(async()=>{await native.mini(false);restoreMiniView();});peerVolumes.forget(id);volumeWidgets.delete(id);});
-call.addEventListener('peerleft',event=>{const id=event.detail.id;if(fullscreenArea&&cards.get(id)?.card.contains(fullscreenArea))run(exitFullscreen);cards.get(id)?.card.remove();cards.delete(id);peerState.delete(id);mixer.remove(id+':voice');mixer.remove(id+':sound');$('emptyPeer').hidden=!!cards.size;renderMembers();});
+call.addEventListener('peerleft',event=>{const id=event.detail.id;if(fullscreenArea&&cards.get(id)?.card.contains(fullscreenArea))run(exitFullscreen);cards.get(id)?.card.remove();cards.delete(id);peerState.delete(id);mixer.forget(id+':voice');mixer.forget(id+':sound');$('emptyPeer').hidden=!!cards.size;renderMembers();});
 call.addEventListener('dataready', ({ detail: { id } }) => {
     publish();
     const item = cards.get(id);
@@ -784,20 +968,8 @@ call.addEventListener('data', event => {
         renderMembers();
     }
 });
-function sidebarVisible(){return getComputedStyle($('rightSidebar')).display!=='none';}
-function setSidebar(open){
-    const shell=document.querySelector('.shell');
-    shell.classList.toggle('no-right',!open);shell.classList.toggle('sidebar-open',open);
-    for(const id of ['chatToggle','membersToggle'])$(id).setAttribute('aria-expanded',String(open));
-}
-function openRoomChat(){closeDirectConversation();setSidebar(true);$('chatInput').focus();}
-$('chatToggle').onclick=()=>{if(sidebarVisible()&&$('directSection').hidden)setSidebar(false);else openRoomChat();};
-$('chatChannel').onclick=openRoomChat;
-$('membersToggle').onclick=()=>{const open=!sidebarVisible();setSidebar(open);if(open)document.querySelector('.members-section').scrollTop=0;};
-$('voiceChannel').onclick=()=>{if(!joined)run(quickJoin);else document.querySelector('.main-call').classList.remove('focus-screen');};
-function syncSidebarState(){for(const id of ['chatToggle','membersToggle'])$(id).setAttribute('aria-expanded',String(sidebarVisible()));}
-window.addEventListener('resize',syncSidebarState);
-syncSidebarState();
+setupStage();
+
 for(const dialog of document.querySelectorAll('dialog:not(#phoneCallDialog)')){
     let pressedBackdrop=false;
     const outside=event=>{const rect=dialog.getBoundingClientRect();return event.target===dialog&&(event.clientX<rect.left||event.clientX>rect.right||event.clientY<rect.top||event.clientY>rect.bottom);};
@@ -805,7 +977,7 @@ for(const dialog of document.querySelectorAll('dialog:not(#phoneCallDialog)')){
     dialog.addEventListener('pointerup',event=>{if(pressedBackdrop&&outside(event))dialog.close();pressedBackdrop=false;});
 }
 document.addEventListener('keydown',event=>{
-    if(event.key==='Escape'&&!document.querySelector('dialog[open]')&&innerWidth<=1100&&sidebarVisible())setSidebar(false);
+
     const selector=event.target.matches('[data-tab]')?'[data-tab]':event.target.matches('.source-tab')?'.source-tab':null;
     if(!selector||!['ArrowDown','ArrowUp','ArrowLeft','ArrowRight','Home','End'].includes(event.key))return;
     event.preventDefault();const buttons=[...document.querySelectorAll(selector)];const current=buttons.indexOf(event.target);
@@ -816,9 +988,46 @@ $('connectionDetails').onclick = () => {
     const panel = $('statsPanel');
     panel.hidden = !panel.hidden;
     $('connectionDetails').setAttribute('aria-expanded', String(!panel.hidden));
-    if (!panel.hidden) panel.scrollIntoView({ block:'nearest' });
+    if(!panel.hidden) {closeMix();renderStatsDetails(recentStats);$('closeStats').focus();}
 };
-$('diagnosticsOpen').onclick=()=>{location.href='/native-test.html';};
+function fullTestAvailable(){
+    return !joined&&!call.socket&&!roomJoinInProgress&&!display&&!rawMic&&!microphoneRequest&&
+        !phoneController?.pending&&!restartForUpdate&&!directBusy()&&!chatBusy()&&
+        ![...transfers.items.values()].some(t=>!t.terminal);
+}
+function refreshAudioHealth(){
+    const mic=rawMic?.getAudioTracks()[0];
+    const engine={advanced:'智能降噪 · DPDFNet',rnnoise:'轻量 · RNNoise',balanced:'均衡',browser:'标准',off:'已关闭'};
+    const output=mixer.context?.sinkId;
+    const speaker=output ? [...$('output').options].find(o=>o.value===output)?.textContent||'指定输出设备':'系统默认扬声器';
+    const rows=[
+        ['麦克风',mic?.label||(missingInput?'原设备不可用':'未开启')],
+        ['输入状态',!mic?'未采集':effectiveMuted()?'已静音':mic.muted?'未收到声音信号':'采集中'],
+        ['实际降噪',mic?engine[voice.mode]||'未确认':'未运行'],
+        ['回声消除',!mic?'未运行':mic.getSettings().echoCancellation?'已开启':'未确认开启'],
+        ['输出设备',mixer.context?speaker:'未启用'],
+        ['接收声音',deafened?'耳机静音':mixer.entries.size+' 条音轨'],
+        ['共享声音',shareHold?'已暂停':display?.getAudioTracks()[0]?.enabled?'已开启':'未发送']
+    ];
+    $('healthRows').replaceChildren(...rows.flatMap(([key,value])=>{
+        const dt=document.createElement('dt'),dd=document.createElement('dd');
+        dt.textContent=key;dd.textContent=value;
+        return [dt,dd];
+    }));
+    $('fullAudioTest').hidden=!fullTestAvailable();
+}
+let healthTimer;
+$('diagnosticsOpen').onclick=()=>{
+    refreshAudioHealth();
+    $('audioHealth').showModal();
+    healthTimer=setInterval(refreshAudioHealth,1000);
+};
+$('audioHealth').addEventListener('close',()=>clearInterval(healthTimer));
+$('healthSettings').onclick=()=>{$('audioHealth').close();settingsTab('audio');};
+$('fullAudioTest').onclick=()=>{
+    if(fullTestAvailable())location.href='/native-test.html';
+    else refreshAudioHealth();
+};
 native?.onShortcut(action=>{if(action==='mic')run(toggleMic);else if(action==='deafen')toggleDeafen();});
 native?.onInvite?.(room=>run(async()=>{if(!FriendsRooms.valid(room))return;await roomBoot;$('room').value=room;if(joined&&call.room!==room)joinDialog(true);else await quickJoin('invite');},'room'));
 roomBoot.then(()=>{if(query.get('invite')==='1')run(quickJoin);}).catch(error=>toast(error.message));
@@ -854,9 +1063,7 @@ setInterval(async()=>{
         const socket = call.socket;
         const peers = await call.stats();
         if (call.socket !== socket) return;
-        recentStats=peers;
-        renderNetworkStatus();
-        $('stats').replaceChildren();
+
         for (const sample of peers) {
             const peer = call.peers.get(sample.id);
             const card = cards.get(sample.id);
@@ -864,12 +1071,19 @@ setInterval(async()=>{
             const watching = !!(card && peerState.get(sample.id)?.screen && canWatchVideo(card));
             const video = watching && sample.media.find(m => m.kind === 'screen' && m.direction === 'receive');
             if (peer.screenFeedback && video?.bitrate > 0 && Number.isFinite(video.fps)) {
-                call.sendPeerData(peer.id, {type:'screen-feedback', fps:video.fps, height:Math.min(video.width, video.height)});
+                call.sendPeerData(peer.id, {
+                    type:'screen-feedback', fps:video.fps, height:Math.min(video.width, video.height),
+                    loss:video.lossMeasured && video.intervalPackets >= 30 ? video.loss : undefined,
+                    freezeMs:video.freezeMs,
+                });
             }
             void call.checkScreenRoute(peer, sample, Date.now(), watching).catch(error => diagnostic('peer', 'error', error, { attempt: roomAttempt }));
         }
         recordVoiceQuality(peers);
         await call.adaptVideo(peers);
+        if (call.socket !== socket) return;
+        recentStats=peers;
+        renderNetworkStatus();
         if (shareLog.active.size) {
             const fileTransfers = typeof transfers === 'undefined' ? 0 : [...transfers.items.values()].filter(t => t.status === 'transferring').length;
             void shareLog.sample(peers, {
@@ -877,81 +1091,120 @@ setInterval(async()=>{
                 signal: call.socket?.connected ? 'connected' : 'disconnected', capture: shareCapture(), quality: quality(),
             });
         }
-        if (!peers.length) $('stats').textContent = joined ? '等待朋友加入后测量网络质量' : '加入通话后显示网络质量';
-        for(const peer of peers){const box=document.createElement('div');box.className='stat-peer';const title=document.createElement('strong');
-            const loss = measuredLoss(peer);
-            title.textContent=peer.name+' · '+peer.path+' / '+peer.protocol.toUpperCase()+' · RTT '+fmt(peer.rttMs)+' ms'
-                +' · 丢包 '+(loss === null ? '—' : fmt(loss, 1)+'%');
-            box.append(title);
-            const line = text => { const el=document.createElement('div'); el.className='stat-line'; el.textContent=text; box.append(el); };
-            const participant = displayPeerName(peer.id, peer.name);
-            const live = call.peers.get(peer.id);
-            const item = cards.get(peer.id);
-            for (const m of peer.media) {
-                if (!['voice','screen','sound'].includes(m.kind)) continue;
-                const sharing = m.direction === 'receive' ? peerState.get(peer.id)?.screen : !!display;
-                if (!(m.bitrate > 0) && !(m.kind === 'screen' && sharing)) continue;
-                const incoming = m.direction === 'receive';
-                const mediaName = {voice:'语音',sound:'共享声音',screen:'画面'}[m.kind];
-                const direction = incoming ? '你收到'+participant+'的'+mediaName : participant+'接收你的'+mediaName;
-                const loss = incoming && m.lossMeasured ? m.loss : m.remoteLossFresh ? m.remoteLoss : null;
-                let status = Number.isFinite(loss) ? (loss >= 5 ? '丢包严重' : loss >= 2 ? '波动' : '良好') : '等待质量反馈';
-                if (incoming && m.kind === 'screen' && m.freezeMs >= 400) status = '卡顿';
-                if (m.kind === 'screen') {
-                    if (incoming && item && !canWatchVideo(item)) status = '已暂停观看';
-                    else if (!incoming && live?.remoteVideoEnabled === false) status = '对方暂停观看';
-                    else if (m.bitrate === 0) status = '暂无视频数据';
-                }
-                const delivered = live?.delivered;
-                const fps = incoming ? m.fps : Date.now() - delivered?.at < 5500 ? delivered.fps : null;
-                const frameText = m.kind === 'screen' && Number.isFinite(fps) ? ' · 实收 '+fmt(fps,1)+' fps' : '';
-                line(direction+' · '+status+frameText+(Number.isFinite(loss) ? ' · 丢包 '+fmt(loss,1)+'%' : ''));
-            }
-            if (live?.routeReview) line('线路恢复 · 正在比较前后约 20 秒的画面');
-            else if (live?.routeResult) {
-                const {status,before,after} = live.routeResult;
-                line('上次线路恢复 · '+({improved:'已改善',poor:'仍然较差',insufficient:'数据不足'})[status]);
-                if (before && after) line('接收帧率 '+fmt(before.fps,1)+' → '+fmt(after.fps,1)+' fps · 丢包 '+fmt(before.loss,1)+' → '+fmt(after.loss,1)+'% · 每次采样冻结 '+fmt(before.freezeMs)+' → '+fmt(after.freezeMs)+' ms');
-            }
-            if(display){const line=document.createElement('div');line.className='stat-line';
-                line.textContent='本端估计上行 '+fmt(peer.availableMbps,2)+' Mbps'
-                    +(peer.videoTargetFps?' · 视频目标 '+peer.videoTargetWidth+'×'+peer.videoTargetHeight+' / '+peer.videoTargetFps+' 帧 · 视频上限 '+fmt(peer.videoCeilingMbps,2)+' Mbps':'');
-                box.append(line);
-            }
-            const voiceStatus = live?.voiceRouteStatus;
-            if (voiceStatus && ['checking','active','unchanged','returned','direct-restored'].includes(voiceStatus.phase)) {
-                const line = document.createElement('div');
-                line.className = 'stat-line';
-                line.textContent = {
-                    checking:'语音丢包偏高，正在检查备用线路',
-                    active:'语音已切到更稳的线路' + (peer.voiceRoute ? ' · ' + peer.voiceRoute.path + ' · ' + fmt(peer.voiceRoute.rttMs) + ' ms' : ''),
-                    unchanged:({
-                        timeout:'备用语音线路检测超时',
-                        'no-relay':'当前没有可用的备用中转服务',
-                        'ice-failed':'备用语音线路连接失败',
-                        'signal-unavailable':'备用线路暂时联系不上对方',
-                        'loss-too-high':'备用语音线路丢包仍然偏高',
-                        'delay-too-high':'备用语音线路延迟过高',
-                        'primary-recovered':'语音线路已恢复',
-                    })[voiceStatus.reason] || '继续使用原语音线路',
-                    returned:'语音已回到原线路',
-                    'direct-restored':'原线路已恢复，语音已切回',
-                }[voiceStatus.phase];
-                box.append(line);
-            }
-            for(const media of peer.media){if(media.kind!=='screen'&&media.direction!=='receive')continue;const line=document.createElement('div');line.className='stat-line';line.textContent=media.kind==='screen'?(media.direction==='send'?'发出 ':'收到 ')+(media.width||'—')+'×'+(media.height||'—')+' · '+fmt(media.fps,1)+' fps · '+fmt(media.bitrate===null?null:media.bitrate/1e6,2)+' Mbps · '+(media.codec||'')+' · '+(media.limitation==='cpu'?'编码负载限制':media.limitation==='bandwidth'?'网络带宽限制':''):(media.kind==='voice'?'语音 ':'共享声音 ')+fmt(media.bitrate===null?null:media.bitrate/1000)+' kbps';box.append(line);}
-            $('stats').append(box);
-        }
         for(const peer of peers){const rx=peer.media.find(m=>m.kind==='screen'&&m.direction==='receive');const card=cards.get(peer.id);if(card&&canWatchVideo(card)&&rx?.width&&rx.fps)card.status.textContent=rx.width+'×'+rx.height+' · '+fmt(rx.fps)+' fps · '+fmt(rx.bitrate/1e6,1)+' Mbps';}
-        const constrained=display&&peers.some(p=>p.videoTargetFps&&Number.isFinite(p.availableMbps)&&p.availableMbps<1);
-        $('advice').textContent=constrained?'这一路可用上行偏低，正在降低视频发送目标，给语音和共享声音留出空间。':peers.some(p=>p.path==='TURN 中继')?'当前媒体经过公共中继，其路径和带宽可能限制画质。':'静止画面低帧率可能正常，请在游戏或视频运动时查看实际帧率。';
+        if(!$('statsPanel').hidden)renderStatsDetails(peers);
     }catch(error){console.warn(error);}finally{statsBusy=false;}
 },2000);
-if(native)native.info().then(info=>{desktopInfo=info;showMaximized(info.maximized);if(info.localPreview)document.title='同屏 · 功能预览';$('nativeBadge').textContent=info.localPreview?'功能预览':'Windows 桌面版 · '+info.version;$('aboutVersion').textContent=info.version+' · Windows';$('engineInfo').textContent='Electron '+info.electron+' · Chromium '+info.chrome+' · Windows '+info.windows;});
+function renderStatsDetails(peers) {
+    $('stats').replaceChildren();
+    if (!peers.length) $('stats').textContent = joined ? '等待朋友加入后测量网络质量' : '加入通话后显示网络质量';
+    for(const peer of peers){const box=document.createElement('div');box.className='stat-peer';const title=document.createElement('strong');
+        const loss = measuredLoss(peer);
+        const frozen = peer.deliveredFreezeMs >= 400 ||
+            peer.media.some(m=>m.kind==='screen' && m.direction==='receive' && m.freezeMs>=400);
+        box.dataset.quality = loss>=5 || frozen ? 'poor' : loss>=2 || peer.rttMs>=90 ? 'warning' :
+            loss===null ? 'unknown' : 'good';
+        title.textContent=peer.name+' · '+peer.path+' / '+peer.protocol.toUpperCase()+' · RTT '+fmt(peer.rttMs)+' ms'
+            +' · 丢包 '+(loss === null ? '—' : fmt(loss, 1)+'%');
+        box.append(title);
+        const line = text => { const el=document.createElement('div'); el.className='stat-line'; el.textContent=text; box.append(el); };
+        const participant = displayPeerName(peer.id, peer.name);
+        const live = call.peers.get(peer.id);
+        const item = cards.get(peer.id);
+        for (const m of peer.media) {
+            if (!['voice','screen','sound'].includes(m.kind)) continue;
+            const sharing = m.direction === 'receive' ? peerState.get(peer.id)?.screen : !!display;
+            if (!(m.bitrate > 0) && !(m.kind === 'screen' && sharing)) continue;
+            const incoming = m.direction === 'receive';
+            const mediaName = {voice:'语音',sound:'共享声音',screen:'画面'}[m.kind];
+            const direction = incoming ? '你收到'+participant+'的'+mediaName : participant+'接收你的'+mediaName;
+            const delivered = live?.delivered;
+            const fresh = !incoming && m.kind === 'screen' && live?.remoteVideoEnabled !== false &&
+                !shareHold && Date.now() - delivered?.at < 5500;
+            const loss = fresh && Number.isFinite(delivered.loss) ? delivered.loss :
+                incoming && m.lossMeasured ? m.loss : m.remoteLossFresh ? m.remoteLoss : null;
+            let status = Number.isFinite(loss) ? (loss >= 5 ? '丢包严重' : loss >= 2 ? '波动' : '良好') : '等待质量反馈';
+            if (incoming && m.kind === 'screen' && m.freezeMs >= 400) status = '卡顿';
+            if (m.kind === 'screen') {
+                if (incoming && item && !canWatchVideo(item)) status = '已暂停观看';
+                else if (!incoming && live?.remoteVideoEnabled === false) status = '对方暂停观看';
+                else if (m.bitrate === 0) status = '暂无视频数据';
+            }
+            if (fresh && delivered.freezeMs >= 400) status = '对方画面卡顿';
+            const fps = incoming ? m.fps : fresh ? delivered.fps : null;
+            const height = incoming ? Math.min(m.width,m.height) : fresh ? delivered.height : null;
+            const freeze = incoming ? m.freezeMs : fresh ? delivered.freezeMs : null;
+            const frameText = m.kind === 'screen' && Number.isFinite(fps) ?
+                ' · 实收 '+(height ? fmt(height)+'p / ' : '')+fmt(fps,1)+' fps' : '';
+            line(direction+' · '+status+frameText+(Number.isFinite(loss) ? ' · 丢包 '+fmt(loss,1)+'%' : '')
+                +(freeze>=100?' · 冻结 '+fmt(freeze)+' ms':''));
+        }
+        if (live?.routeReview) line('线路恢复 · 正在比较前后约 20 秒的画面');
+        else if (live?.routeResult) {
+            const {status,before,after} = live.routeResult;
+            line('上次线路恢复 · '+({improved:'已改善',poor:'仍然较差',insufficient:'数据不足'})[status]);
+            if (before && after) line('接收帧率 '+fmt(before.fps,1)+' → '+fmt(after.fps,1)+' fps · 丢包 '+fmt(before.loss,1)+' → '+fmt(after.loss,1)+'% · 每次采样冻结 '+fmt(before.freezeMs)+' → '+fmt(after.freezeMs)+' ms');
+        }
+        if(display && !shareHold && live?.remoteVideoEnabled !== false){
+            const budget = {shared:'多人分配', bandwidth:'上行不足', delay:'延迟升高', loss:'丢包降速',
+                recovering:'逐步恢复', probing:'尝试提速', manual:'手动设置'};
+            const reason = budget[peer.videoBudgetReason];
+            line('这一路估计上行 '+fmt(peer.availableMbps,2)+' Mbps'
+                +(peer.videoTargetFps?' · 视频目标 '+peer.videoTargetWidth+'×'+peer.videoTargetHeight+' / '+peer.videoTargetFps+' 帧 · 视频上限 '+fmt(peer.videoCeilingMbps,2)+' Mbps':'')
+                +(reason?' · '+reason:''));
+        }
+        const voiceStatus = live?.voiceRouteStatus;
+        if (voiceStatus && ['checking','active','unchanged','returned','direct-restored'].includes(voiceStatus.phase)) {
+            const line = document.createElement('div');
+            line.className = 'stat-line';
+            line.textContent = {
+                checking:'语音丢包偏高，正在检查备用线路',
+                active:'语音已切到更稳的线路' + (peer.voiceRoute ? ' · ' + peer.voiceRoute.path + ' · ' + fmt(peer.voiceRoute.rttMs) + ' ms' : ''),
+                unchanged:({
+                    timeout:'备用语音线路检测超时',
+                    'no-relay':'当前没有可用的备用中转服务',
+                    'ice-failed':'备用语音线路连接失败',
+                    'signal-unavailable':'备用线路暂时联系不上对方',
+                    'loss-too-high':'备用语音线路丢包仍然偏高',
+                    'delay-too-high':'备用语音线路延迟过高',
+                    'primary-recovered':'语音线路已恢复',
+                })[voiceStatus.reason] || '继续使用原语音线路',
+                returned:'语音已回到原线路',
+                'direct-restored':'原线路已恢复，语音已切回',
+            }[voiceStatus.phase];
+            box.append(line);
+        }
+        for(const media of peer.media){
+            if(media.kind!=='screen'){
+                if(media.direction==='receive')line((media.kind==='voice'?'语音 ':'共享声音 ')+fmt(media.bitrate===null?null:media.bitrate/1000)+' kbps');
+                continue;
+            }
+            if(media.direction==='send' ? !display||shareHold||live?.remoteVideoEnabled===false :
+                !peerState.get(peer.id)?.screen||!item||!canWatchVideo(item))continue;
+            const resolution=(media.width||'—')+'×'+(media.height||'—');
+            line([(media.direction==='send'?'发出 ':'收到 ')+resolution,fmt(media.fps,1)+' fps',
+                fmt(media.bitrate===null?null:media.bitrate/1e6,2)+' Mbps',media.codec,
+                {cpu:'编码负载限制',bandwidth:'网络带宽限制'}[media.limitation]].filter(Boolean).join(' · '));
+        }
+        $('stats').append(box);
+    }
+
+    const constrained=display&&peers.some(p=>p.videoTargetFps&&Number.isFinite(p.availableMbps)&&p.availableMbps<1);
+    const viewers=peers.find(p=>p.videoViewers!==undefined)?.videoViewers;
+    const allocation=display&&!shareHold&&peers.length>1&&viewers!==undefined ?
+        (viewers ? viewers+' 人正在观看，视频总上限 '+quality().bitrate+' Mbps，按各路网络分配。':'所有人都已暂停观看，已暂停发送画面。') : '';
+    const stalled=peers.some(p=>p.deliveredFreezeMs>=400 || p.deliveredLoss>=5);
+    const hint=viewers===0 ? '' : constrained ? '可用上行偏低，正在为语音和共享声音预留带宽。'
+        : stalled ? '对方收到的画面出现卡顿或丢包。请以对方实收帧率为准。'
+        : peers.some(p=>p.path==='TURN 中继') ? '当前媒体经过中继，其路径和带宽可能限制画质。'
+        : '静止画面低帧率可能正常，请在游戏或视频运动时查看实际帧率。';
+    $('advice').textContent=allocation+hint;
+}
+if(native)native.info().then(info=>{desktopInfo=info;call.productVersion=info.version;showMaximized(info.maximized);if(info.localPreview)document.title='同屏 · 功能预览';$('nativeBadge').textContent=info.localPreview?'功能预览':'Windows 桌面版 · '+info.version;$('aboutVersion').textContent=info.version+' · Windows';$('engineInfo').textContent='Electron '+info.electron+' · Chromium '+info.chrome+' · Windows '+info.windows;});
 else{$('nativeBadge').textContent='网页预览 · 防回音共享请用桌面版';$('engineInfo').textContent='当前为浏览器预览。完整的系统声音排除需要桌面版。';}
 $('copyVideoDiagnostic').onclick=()=>run(async()=>{
     const captureSettings=display?.getVideoTracks()[0]?.getSettings();
-    const report={version:desktopInfo?.version||'2.6.7',quality:quality(),capture:captureSettings?{width:captureSettings.width,height:captureSettings.height,requestedFps:captureSettings.frameRate,surface:captureSettings.displaySurface}:null,peers:recentStats.map(p=>({path:p.path,protocol:p.protocol,rttMs:p.rttMs,availableMbps:p.availableMbps,videoCeilingMbps:p.videoCeilingMbps,videoTargetWidth:p.videoTargetWidth,videoTargetHeight:p.videoTargetHeight,videoTargetFps:p.videoTargetFps,audioReserveKbps:p.audioReserveKbps,videoBudgetReason:p.videoBudgetReason,media:p.media})),engine:desktopInfo?{electron:desktopInfo.electron,chrome:desktopInfo.chrome,gpu:desktopInfo.gpu}:null};
+    const report={version:desktopInfo?.version||'2.6.7',quality:quality(),capture:captureSettings?{width:captureSettings.width,height:captureSettings.height,requestedFps:captureSettings.frameRate,surface:captureSettings.displaySurface}:null,peers:recentStats.map(p=>({path:p.path,protocol:p.protocol,rttMs:p.rttMs,availableMbps:p.availableMbps,videoCeilingMbps:p.videoCeilingMbps,videoTargetWidth:p.videoTargetWidth,videoTargetHeight:p.videoTargetHeight,videoTargetFps:p.videoTargetFps,audioReserveKbps:p.audioReserveKbps,videoBudgetReason:p.videoBudgetReason,videoViewers:p.videoViewers,deliveredFps:p.deliveredFps,deliveredHeight:p.deliveredHeight,deliveredLoss:p.deliveredLoss,deliveredFreezeMs:p.deliveredFreezeMs,media:p.media})),engine:desktopInfo?{electron:desktopInfo.electron,chrome:desktopInfo.chrome,gpu:desktopInfo.gpu}:null};
     const text=JSON.stringify(report,null,2);if(native)await native.clipboard(text);else await navigator.clipboard.writeText(text);toast('视频诊断已复制（不含房间号、昵称或 IP 地址）。');
 });
 $('openShareLogs').onclick = () => run(() => native.shareLogs.open());
@@ -961,4 +1214,6 @@ $('markShareStall').onclick = () => run(async () => {
 window.addEventListener('pagehide',()=>{display?.getTracks().forEach(t=>t.stop());rawMic?.getTracks().forEach(t=>t.stop());call.leave();voice.stop();mixer.stop();});
 syncShareLogControls();
 syncControls();
-if (changedVideoPreset) toast('已启用 1080p60 流畅预设，可在设置中选择其他画质。');
+if(preferences.damaged)toast('上次的设置无法读取，已保留原数据。本次使用默认设置。',true);
+else if(preferences.deferred)toast('设置迁移未完成，已沿用旧设置。请检查可用空间。',true);
+else if (changedVideoPreset) toast('已启用 1080p60 流畅预设，可在设置中选择其他画质。');

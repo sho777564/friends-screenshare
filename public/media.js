@@ -18,6 +18,33 @@
     const SOUND_BITRATE = 256_000;
     const MIN_VIDEO_BITRATE = 50_000;
     const peerVideoBudget=(quality,peers)=>({...quality,bitrate:quality.bitrate/Math.max(1,peers)});
+    // Split the configured upload ceiling among viewers, then return the unused
+    // fraction of a constrained path to the others. Never train a network
+    // estimate on the smaller limit imposed only by group membership.
+    function videoRates(peers, quality, now = Date.now()) {
+        const total = Math.round(quality.bitrate * 1_000_000);
+        const rates = new Map();
+        const demand = [];
+        for (const p of peers) {
+            if (p.remoteVideoEnabled === false) {
+                rates.set(p, 0);
+                continue;
+            }
+            const budget = p.videoBudget;
+            const probe = now < budget?.probeUntil ? budget.probeBps : 0;
+            const limit = quality.adaptive ? Math.max(budget?.bps ?? 8_000_000, probe) : total;
+            demand.push({ p, limit });
+        }
+        demand.sort((a,b) => a.limit - b.limit);
+        let remaining = total;
+        for (const [i, {p,limit}] of demand.entries()) {
+            const rate = Math.min(limit, Math.floor(remaining / (demand.length - i)));
+            rates.set(p, rate);
+            remaining -= rate;
+        }
+        return rates;
+    }
+
     function videoFrameTarget(quality, bitrate) {
         if (!quality.adaptive || quality.fps <= 30) return quality.fps;
         const motionBudget = quality.width * quality.height * quality.fps * .05;
@@ -111,8 +138,19 @@
                 this.goodSince = null;
                 this.probeBps = 0;
                 if (now - this.lastCut >= 4000) {
-                    const severe = rtt >= Math.max(350, baseline * 3);
-                    target = Math.min(current, networkBudget, videoRoom(fresh), current * (severe ? .55 : .8));
+                    const severe = rtt >= Math.max(350, baseline * 3) || sample.remoteLoss >= 10;
+                    const sendingLimit = Math.min(current, sample.allocatedBps ?? current);
+                    // Persistent loss is not always queuing. Stop compounding
+                    // cuts when three estimates still leave substantial headroom.
+                    // A falling estimate or a rising RTT can always cut below it.
+                    const headroom = losing && sample.remoteLoss < 30 && recent.length === 3 &&
+                        baseline !== null && Number.isFinite(rtt) && rtt > 0 && rtt <= baseline + 30;
+                    const lossFloor = headroom ? Math.min(
+                        sample.remoteLoss < 15 ? 1_400_000 : 390_000,
+                        videoRoom(recent[0]) * .45
+                    ) : 0;
+                    target = Math.min(sendingLimit, networkBudget, videoRoom(fresh),
+                        Math.max(lossFloor, sendingLimit * (severe ? .55 : .8)));
                     this.lastCut = now;
                 }
                 this.reason = delayed ? 'delay' : 'loss';
@@ -261,7 +299,7 @@
             media.push({ kind, direction: outgoing ? 'send' : 'receive', width: r.frameWidth, height: r.frameHeight,
                 fps, bitrate, codec: codec?.mimeType, fmtp: codec?.sdpFmtpLine,
                 limitation: r.qualityLimitationReason || '', loss: !outgoing && total ? intervalLost / total * 100 : 0,
-                lossMeasured: !outgoing && total > 0,
+                lossMeasured: !outgoing && total > 0, intervalPackets: outgoing ? undefined : total,
                 jitterMs: r.jitter === undefined ? null : r.jitter * 1000,
                 remoteLoss: Number.isFinite(feedback?.fractionLost) ? Math.max(0, feedback.fractionLost * 100) : undefined,
                 remoteLossFresh: Number.isFinite(feedback?.fractionLost) && feedback.timestamp !== old?.feedbackTimestamp,
@@ -290,6 +328,8 @@
             this.uuid = stableIdentity(options.identity) || crypto.randomUUID();
             this.peers = new Map();
             this.peerSequence = 0;
+            this.chatSession = crypto.randomUUID();
+            this.productVersion = options.productVersion || 'web';
             this.tracks = { voice: null, sound: null, screen: null };
             this.streams = { voice: null, sound: null, screen: null };
             this.previous = new Map();
@@ -383,7 +423,7 @@
                 }
             }
             for (const old of this.peers.values()) {
-                if (old === current || identity && old.identity === identity) this.removePeer(old.id);
+                if (old === current || identity && old.identity === identity) this.removePeer(old.id, !!identity && old.identity===identity);
             }
             if (this.peers.size >= MAX_PARTICIPANTS-1) {
                 const retired = [...this.peers.values()].find(peer => peer.retiring);
@@ -507,11 +547,13 @@
             }
         }
         encodingQuality(p) {
-            const quality = peerVideoBudget(this.quality, this.peers.size);
+            const quality = this.quality;
             const maximum = quality.bitrate * 1_000_000;
-            const bitrate = p.videoBudget.ceiling(maximum, this.quality.adaptive);
-            const probe = Date.now() < p.videoBudget.probeUntil ? p.videoBudget.probeBps : 0;
-            const ceiling = Math.min(maximum, Math.max(bitrate, probe));
+            const estimate = p.videoBudget.ceiling(maximum, quality.adaptive);
+            const allocated = videoRates(this.peers.values(), quality).get(p);
+            // Paused encodings are inactive. Keep valid parameters for Chromium.
+            const ceiling = allocated || estimate;
+            const bitrate = Math.min(estimate, ceiling);
             const capture = this.tracks.screen?.getSettings() || {};
             const profile = videoProfile(quality, bitrate, capture);
             const recovery = p.videoRecovery;
@@ -536,7 +578,9 @@
         }
         async checkScreenRoute(p, sample, now = Date.now(), watching = true) {
             const screen = sample.media.find(m => m.kind === 'screen' && m.direction === 'receive');
-            const point = screen?.lossMeasured && { at:now, fps:screen.fps, freezeMs:screen.freezeMs, loss:screen.loss };
+            const point = watching && screen?.lossMeasured && screen.bitrate > 0 &&
+                (screen.intervalPackets === undefined || screen.intervalPackets >= 30) &&
+                { at:now, fps:screen.fps, freezeMs:screen.freezeMs, loss:screen.loss };
             if (p.routeReview) {
                 const review = p.routeReview;
                 if (watching && point && now - review.started <= 22000) review.rows.push(point);
@@ -559,7 +603,7 @@
                 await p.queue;
             }
             if (now < (p.nextRouteCheck || 0) || p.makingOffer || p.pc.signalingState !== 'stable') return;
-            if (!watching || !point || !(screen.bitrate > 0) || !Number.isFinite(sample.rttMs)) {
+            if (!point) {
                 p.routeSamples = [];
                 return;
             }
@@ -567,7 +611,14 @@
             const count = p.polite ? 16 : 12;
             const history = p.routeSamples ||= [];
             if (history.length && now - history[history.length - 1].at > 5000) history.length = 0;
-            history.push({ ...point, bad: sample.rttMs >= 250 && screen.loss >= 5 });
+            // A low ping can coexist with severe loss. A frozen frame alone can
+            // also be a static desktop or local decoder pressure, so require
+            // independent evidence of a network problem for this path.
+            const stalled = screen.freezeMs >= 400 && (screen.loss >= 2 || screen.jitterMs >= 60);
+            const severeLoss = screen.loss >= 5 &&
+                (sample.rttMs >= 250 || screen.loss >= 8 || screen.freezeMs >= 150 ||
+                    (Number.isFinite(screen.fps) && screen.fps < 15));
+            history.push({ ...point, bad: stalled || severeLoss });
             if (history.length > count) history.shift();
             if (history.length < count || now - history[0].at < (count - 1) * 1500
                 || history.filter(s => s.bad).length < Math.ceil(count * 2 / 3)) return;
@@ -586,11 +637,16 @@
                 p.routeOffer = { sdp: p.pc.localDescription.sdp, expires: now + 15000 };
             }
         }
-        updateVideoRecovery(p, outgoing, loss, now = Date.now()) {
-            if (this.quality.mode === 'detail') { p.videoRecovery = null; return; }
+        updateVideoRecovery(p, outgoing, loss, now = Date.now(), allocated = Infinity) {
+            if (this.quality.mode === 'detail') {
+                p.videoRecovery = null;
+                p.stalls = 0;
+                p.lastDelivery = p.delivered;
+                return;
+            }
             const settings = this.tracks.screen.getSettings();
             const full = Math.min(settings.width || this.quality.width, settings.height || this.quality.height);
-            const desired = videoProfile(this.quality, p.videoBudget.bps, settings);
+            const desired = videoProfile(this.quality, Math.min(allocated, p.videoBudget.bps), settings);
             const height = Math.min(desired.height, desired.width);
             let recovery = p.videoRecovery;
             // Start recovery at a size where 30 fps can fit a modest budget.
@@ -598,8 +654,16 @@
             if (height < full && (!recovery || startHeight < recovery.height)) {
                 recovery = p.videoRecovery = { height:startHeight, good:0 };
             }
-            if (!recovery) return;
             const delivered = p.screenFeedback ? (now - p.delivered?.at < 5500 ? p.delivered : null) : outgoing;
+            // Consume a distinct receiver interval for each recovery step.
+            if (delivered && p.screenFeedback && delivered === p.lastDelivery) return;
+            p.lastDelivery = delivered;
+            const moving = outgoing.captureFps >= 24 || outgoing.fps >= 24;
+            p.stalls = delivered?.freezeMs >= 400 && moving ? (p.stalls || 0) + 1 : 0;
+            if (!recovery && p.stalls >= 2 && desired.fps > 30)
+                recovery = p.videoRecovery = {height:full, good:0};
+            if (!recovery) return;
+            if (delivered?.freezeMs >= 150) { recovery.good=0; return; }
             const target = Math.min(30, this.quality.fps, settings.frameRate || 30);
             const nearTarget = delivered && delivered.fps >= target * .88 && Math.min(delivered.width || delivered.height, delivered.height) >= recovery.height * .9;
             // Static content has no 30 distinct frames to confirm. Use sustained spare capacity instead.
@@ -614,31 +678,61 @@
         }
         async adaptVideo(stats) {
             const screen = this.tracks.screen;
-            if (!this.quality.adaptive || !screen) return;
-            for (const sample of stats) {
-                const p = this.peers.get(sample.id);
-                if (this.tracks.screen !== screen) break;
-                if (!p || p.remoteVideoEnabled === false || p.pc.connectionState !== 'connected' || !sample.protocol) continue;
+            if (!screen) return;
+            const now = Date.now();
+            const before = videoRates(this.peers.values(), this.quality, now);
+            const samples = new Map(stats.map(sample => [sample.id, sample]));
+            const observations = new Map();
+            const maximum = this.quality.bitrate * 1_000_000;
+            // First measure all paths, then apply a single coherent allocation.
+            for (const [p, allocatedBps] of before) {
+                const sample = samples.get(p.id);
+                if (!this.quality.adaptive || !allocatedBps || !sample?.protocol || p.pc.connectionState !== 'connected') continue;
                 const sent = sample.media.filter(m => m.direction === 'send');
                 const outgoing = sent.find(m => m.kind === 'screen');
                 if (!outgoing?.width || !outgoing.height) continue;
-                const maximum = peerVideoBudget(this.quality, this.peers.size).bitrate * 1_000_000;
                 const soundRate = sent.find(m => m.kind === 'sound')?.bitrate ?? SOUND_BITRATE;
+                // The original voice sender stays active during alternate-route monitoring.
                 const audioReserve = (this.tracks.voice?.enabled ? VOICE_BITRATE : 0)
                     + (this.tracks.sound?.enabled ? Math.min(SOUND_BITRATE, Math.max(128_000, soundRate * 1.15)) : 0);
-                const remoteLoss = Math.max(0, ...sent.map(m => m.remoteLossFresh ? m.remoteLoss : 0));
+                const feedback = now - p.delivered?.at < 5500 && p.delivered !== p.lastDelivery ? p.delivered : null;
+                const remoteLoss = Math.max(feedback?.loss ?? 0, ...sent.map(m =>
+                    m.remoteLossFresh && Number.isFinite(m.remoteLoss) && !(sample.voiceRoute && m.kind === 'voice') ? m.remoteLoss : 0));
                 const deliveryStable = p.videoRecovery?.good >= 2 && remoteLoss < 2 && this.quality.mode !== 'detail';
-                p.videoBudget.update({ ...sample, remoteLoss, audioReserve, deliveryStable, sentVideoBps: outgoing.bitrate }, maximum);
-                this.updateVideoRecovery(p, outgoing, remoteLoss);
-                await this.applySenderQuality(p, 'screen');
+                p.videoBudget.update({ ...sample, allocatedBps, remoteLoss, audioReserve, deliveryStable,
+                    sentVideoBps: outgoing.bitrate }, maximum, now);
+                observations.set(p, { outgoing, remoteLoss });
+            }
+            const rates = videoRates(this.peers.values(), this.quality, now);
+            const viewers = [...rates.values()].filter(Boolean).length;
+            const changes = [];
+            for (const [p, rate] of rates) {
+                const sample = samples.get(p.id);
+                const data = observations.get(p);
+                if (data) this.updateVideoRecovery(p, data.outgoing, data.remoteLoss, now, rate);
+                if (data || before.get(p) !== rate) changes.push(this.applySenderQuality(p, 'screen'));
+                if (!sample) continue;
+                sample.videoViewers = viewers;
+                sample.videoCeilingMbps = rate / 1_000_000;
+                if (!rate) {
+                    sample.videoBudgetReason = 'paused';
+                    continue;
+                }
                 const profile = this.encodingQuality(p);
-                sample.videoCeilingMbps = profile.bitrate;
-                sample.videoBudgetReason = p.videoBudget.reason;
+                sample.videoBudgetReason = !this.quality.adaptive ? 'manual' :
+                    rate < p.videoBudget.bps ? 'shared' : p.videoBudget.reason;
                 sample.videoTargetFps = profile.fps;
                 sample.videoTargetWidth = profile.width;
                 sample.videoTargetHeight = profile.height;
                 sample.audioReserveKbps = p.videoBudget.audioReserve / 1000;
+                if (now - p.delivered?.at < 5500) {
+                    sample.deliveredFps = p.delivered.fps;
+                    sample.deliveredHeight = p.delivered.height;
+                    sample.deliveredLoss = p.delivered.loss;
+                    sample.deliveredFreezeMs = p.delivered.freezeMs;
+                }
             }
+            await Promise.all(changes);
         }
         attachData(p, channel) {
             if (this.peers.get(p.id) !== p) { channel.close(); return; }
@@ -652,7 +746,8 @@
             channel.onopen = () => {
                 if (this.peers.get(p.id) !== p) return;
                 channel.send(JSON.stringify({
-                    type: 'hello', version: '2.5.0', identity: this.uuid,
+                    type: 'hello', version: '2.5.0', identity: this.uuid, // Compatibility level.
+                    productVersion: this.productVersion, chatSession: this.chatSession, chatAck: 1,
                     screenFeedback: 1, participants: MAX_PARTICIPANTS, control: 2, chatImage: 1, friendRequests: 1,
                     voiceRoute: this.voiceRoutes ? 1 : 0, voiceRouteSignal: this.voiceRoutes ? 2 : 0,
                 }));
@@ -665,6 +760,8 @@
                 if (!data) return;
                 if (data.type === 'hello' && typeof data.version === 'string' && data.version.length < 32) {
                     p.clientVersion = data.version;
+                    p.productVersion = typeof data.productVersion==='string' ? data.productVersion.slice(0,32) : null;
+                    p.chatSession = data.chatAck===1 ? stableIdentity(data.chatSession) : null;
                     p.screenFeedback = data.screenFeedback === 1;
                     p.controlProtocol = data.control;
                     p.chatImage = data.chatImage === 1;
@@ -677,7 +774,10 @@
                     this.emit('compatibility', { id: p.id, version: data.version, control: data.control });
                 } else if (data.type === 'screen-feedback' && Number.isFinite(data.fps) && data.fps >= 0 && data.fps <= 240
                     && Number.isFinite(data.height) && data.height > 0 && data.height <= 16384) {
-                    p.delivered = { fps:data.fps, height:data.height, at:Date.now() };
+                    if (!this.tracks.screen || p.remoteVideoEnabled === false) return;
+                    p.delivered = { fps:data.fps, height:data.height, at:Date.now(),
+                        loss: Number.isFinite(data.loss) && data.loss >= 0 && data.loss <= 100 ? data.loss : undefined,
+                        freezeMs: Number.isFinite(data.freezeMs) && data.freezeMs >= 0 && data.freezeMs <= 60000 ? data.freezeMs : undefined };
                 } else if (data.type === 'voice-route') {
                     void this.voiceRoutes?.receive(p, data).catch(() => this.voiceRoutes?.failed(p, undefined, 'negotiation-error'));
                 } else if (data.type === 'peer-leaving') {
@@ -685,11 +785,14 @@
                 } else if (data.type === 'viewer' && typeof data.video === 'boolean') {
                     if (p.remoteVideoEnabled === data.video) return;
                     p.remoteVideoEnabled = data.video;
-                    p.delivered = null;
+                    p.delivered = p.lastDelivery = null;
+                    p.stalls = 0;
                     if (p.videoRecovery) p.videoRecovery.good = 0;
                     this.emit('viewer-request', { id:p.id, reason:data.video ? 'watching' : data.reason });
-                    this.applySenderQuality(p, 'screen').catch(error => this.fail(error));
-                } else if (['chat', 'state', 'control', 'friend-request'].includes(data.type)) {
+                    for (const other of this.peers.values()) {
+                        this.applySenderQuality(other, 'screen').catch(error => this.fail(error));
+                    }
+                } else if (['chat', 'chat-ack', 'state', 'control', 'friend-request'].includes(data.type)) {
                     this.emit('data', { id: p.id, name: p.name, data });
                 }
             };
@@ -821,7 +924,10 @@
         async setTrack(kind, track, stream = null) {
             if (!KINDS.includes(kind)) throw new Error('Unknown media kind');
             if (kind === 'screen' && this.tracks.screen !== track) {
-                for (const p of this.peers.values()) { p.videoRecovery = null; p.delivered = null; }
+                for (const p of this.peers.values()) {
+                    p.videoRecovery = p.delivered = p.lastDelivery = null;
+                    p.stalls = 0;
+                }
             }
             this.tracks[kind] = track || null;
             this.streams[kind] = track ? (stream || new MediaStream([track])) : null;
@@ -897,7 +1003,7 @@
             p.retireTimer = setTimeout(checkMedia, this.peerGraceMs);
             this.emit('peer-detached', { id });
         }
-        removePeer(id) {
+        removePeer(id, replaced=false) {
             const p = this.peers.get(id); if (!p) return;
             this.finishRouteReview(p);
             this.voiceRoutes?.end(p, 'returned', false, false);
@@ -907,7 +1013,7 @@
             p.pc.onconnectionstatechange = null;
             p.pc.close(); this.peers.delete(id); this.previous.delete(id);
             for(const other of this.peers.values())this.applySenderQuality(other).catch(error=>this.fail(error));
-            this.emit('peerleft', { id });
+            this.emit('peerleft', { id, replaced });
         }
         resetPeers() { for (const id of [...this.peers.keys()]) this.removePeer(id); }
         leave() {
@@ -915,7 +1021,7 @@
             const socket = this.socket; this.socket = null;
             this.signalState = 'idle';
             socket?.removeAllListeners(); socket?.disconnect();
-            this.resetPeers(); this.emit('left', {});
+            this.resetPeers(); this.chatSession=crypto.randomUUID(); this.emit('left', {});
         }
         async stats() {
             const output = [];
@@ -930,6 +1036,8 @@
                 const local = pair && reports.get(pair.localCandidateId), remote = pair && reports.get(pair.remoteCandidateId);
                 if (p.selectedPair && pair?.id && p.selectedPair !== pair.id) {
                     p.videoBudget = new VideoBudget();
+                    p.delivered = p.lastDelivery = p.videoRecovery = null;
+                    p.stalls = 0;
                     p.routeSamples = [];
                 }
                 p.selectedPair = pair?.id;
@@ -964,5 +1072,5 @@
             return output;
         }
     }
-    return { Conference, tuneSdp, displayConstraints, codecOrder, defaults, KINDS,videoHint,degradationFor,directIceServers,MAX_PARTICIPANTS,peerVideoBudget,VideoBudget,videoFrameTarget,videoProfile };
+    return { Conference, tuneSdp, displayConstraints, codecOrder, defaults, KINDS,videoHint,degradationFor,directIceServers,MAX_PARTICIPANTS,peerVideoBudget,videoRates,VideoBudget,videoFrameTarget,videoProfile };
 });

@@ -45,7 +45,7 @@ async function runUISmoke() {
                 };
                 await joinPhoneRoom(room,controller.signal);
                 check('The phone room can finish joining before any microphone request',joined&&call.room===room&&micAttempts===0);
-                phoneConnected();
+                phoneConnected(new CustomEvent('connected',{detail:{friend:{id:identities[0]},room:call.room}}));
                 await until(()=>$('toast').textContent.includes('麦克风权限未开启'));
                 check('Microphone denial after a call leaves the joined room open and the microphone off',joined&&!!call.socket&&!rawMic&&micMuted&&micAttempts===1);
                 check('A diagnostic export is offered directly on the error message',!$('toastExportDiagnostic').hidden);
@@ -57,7 +57,7 @@ async function runUISmoke() {
                 let resolveMic;
                 navigator.mediaDevices.getUserMedia=()=>new Promise(resolve=>{resolveMic=resolve;});
                 await joinPhoneRoom('friends-late-mic-test-'+crypto.randomUUID(),lateController.signal);
-                phoneConnected();
+                phoneConnected(new CustomEvent('connected',{detail:{friend:{id:identities[0]},room:call.room}}));
                 await until(()=>!!resolveMic);
                 await leaveRoom();
                 const lateContext=new AudioContext();
@@ -77,6 +77,9 @@ async function runUISmoke() {
             }
         }
         if(query.has('roomDiagnostics')){report.passed=true;return;}
+        // The generated tracks below belong to an active room, after the leave tests.
+        joined=true;
+        syncControls();
         context = new AudioContext();
         for (let i = 0; i < 2; i++) {
             const id = (second ? 'restart-' : 'first-') + i;
@@ -119,7 +122,8 @@ async function runUISmoke() {
         check('Update notice provides the download-and-restart action without installing automatically',!$('updateBanner').hidden&&!$('updateDownload').hidden&&$('updateInstall').hidden&&$('updateBannerAction').textContent==='更新并重启');
         renderUpdate({state:'unconfigured'});
         const original = cards.get(peer).video.srcObject;
-        cards.get(peer).card.querySelector('.tile-mini').click();
+        check('Room toolbar targets the first simulated sharer',stageView.primary===peer&&$('stageMini').offsetWidth>0);
+        $('stageMini').click();
         await until(() => document.body.classList.contains('mini-mode'));
         const mini = await native.testMini();
         await until(() => innerWidth === mini.bounds.width);

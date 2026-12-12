@@ -42,3 +42,53 @@ test('signed stage refuses altered payload and traversal and blocks same-version
     await seal([{path:'../escape',sha256:'0'.repeat(64)}]);await assert.rejects(engine.validateStage(stage),/校验/);
     engine.version='2.7.0';await assert.rejects(engine.validateStage(stage),/版本/);
 });
+
+test('network retry is bounded, verification and non-transient failures never retry',async t=>{
+    const {source,engine}=await fixture(t);
+    const release={version:'2.7.0',minimumVersion:'2.6.0',url:'patch.zip',bytes:3,sha256:sha('abc')};
+    await engine.configure(source);
+    const waits=[];
+    engine.wait=async ms=>waits.push(ms);
+    let calls=0;
+    engine.fetch=async()=>{
+        calls++;
+        if(calls===1)throw new DOMException('timeout','TimeoutError');
+        if(calls===2)return new Response(null,{status:503});
+        return Response.json(signed(release));
+    };
+    assert.equal((await engine.check()).state,'available');
+    assert.deepEqual(waits,[1200,4000]);
+    calls=0;
+    engine.fetch=async()=>{calls++;return new Response(null,{status:502});};
+    assert.equal((await engine.download()).phase,'download');
+    assert.equal(calls,3);
+    calls=0;
+    engine.fetch=async()=>{calls++;return new Response('bad');};
+    assert.equal((await engine.download()).phase,'verify');assert.equal(calls,1);
+    const fake=signed(release);fake.signature='wrong';
+    engine.fetch=async()=>{calls++;return Response.json(fake);};
+    assert.equal((await engine.check()).phase,'verify');
+    assert.equal(calls,2);assert.equal(engine.release,null);
+    engine.fetch=async()=>{calls++;return new Response(null,{status:404});};
+    assert.equal((await engine.check()).phase,'check');assert.equal(calls,3);
+});
+test('cleanup waits for matching successful launch, skips active stage, user files and rollback',async t=>{
+    const {root,engine}=await fixture(t);
+    const dir=engine.directory;
+    const old=path.join(dir,'stage-'+crypto.randomUUID()), active=path.join(dir,'stage-'+crypto.randomUUID());
+    const rollback=path.join(root,'.rollback','before-2.7.0');
+    for(const p of [old,active,rollback])await fs.mkdir(p,{recursive:true});
+    engine.ready={stage:path.join(active,'payload')};
+    const copy=path.join(dir,'download-'+crypto.randomUUID()+'.zip'),mine=path.join(dir,'user.zip');
+    for(const p of [copy,mine])await fs.writeFile(p,'test');
+    const now=Date.now()+86400001;
+    const marker=async data=>fs.writeFile(path.join(dir,'last-install.json'),JSON.stringify(data));
+    for(const data of [{ok:false,version:engine.version},{ok:true,version:'2.7.1'}]){
+        await marker(data);await engine.cleanAfterBoot(now);await fs.access(old);
+    }
+    await marker({ok:true,version:engine.version});
+    await engine.cleanAfterBoot();await fs.access(old);
+    await engine.cleanAfterBoot(now+1000);
+    for(const p of [old,copy])await assert.rejects(fs.access(p),{code:'ENOENT'});
+    for(const p of [active,mine,rollback])await fs.access(p);
+});

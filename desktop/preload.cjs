@@ -11,6 +11,12 @@ contextBridge.exposeInMainWorld('friendsDesktop',{
         stop: id => ipcRenderer.invoke('voice-noise:stop', id),
     },
     info:()=>ipcRenderer.invoke('desktop:info'),
+    booted:()=>ipcRenderer.invoke('updates:booted'),
+    onResume:callback=>{
+        const handler=()=>callback();
+        ipcRenderer.on('desktop:resume',handler);
+        return ()=>ipcRenderer.removeListener('desktop:resume',handler);
+    },
     shareLogs: {
         write: entries => ipcRenderer.invoke('share-logs:write', entries),
         open: () => ipcRenderer.invoke('share-logs:open'),

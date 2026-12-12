@@ -1,0 +1,258 @@
+/* Viewing workspace. The dock and the roster never take space inside a video. */
+:root {
+  --canvas:#17181c; --sidebar:#15161a; --surface:#202126; --surface-muted:#1b1c20;
+  --surface-raised:#26272d; --line:#ffffff12; --text:#f3f4f8; --quiet:#a6a9b3;
+  --side:clamp(270px,21vw,320px); --edge:clamp(16px,1.8vw,26px);
+  --head:52px; --dock:68px;
+}
+.shell {position:relative}
+.shell.nav-hidden #navigation {display:none}
+.in-room #navigation {
+  position:absolute;inset:var(--head) auto var(--dock) 0;z-index:24;width:245px;
+  border-block:1px solid var(--line);box-shadow:8px 6px 20px #0003;
+}
+#navigation #channelMembers,.in-room #navigation .channel-list>.category {display:none}
+.in-room #navigation .channel-list {padding-block:0 10px}
+.in-room #navigation .channel {padding-block:7px}
+.in-room #navigation .phone-book {margin-top:8px;padding-top:5px}
+.in-room #navigation .phone-copy {margin-top:7px}
+.in-room #navigation .phone-contact {padding-block:4px}
+#navigation .space-name {height:58px}
+#navigation .category {font-size:12px}
+#navigation .phone-contact {padding-block:6px}
+#navigation .phone-contact small {font-size:11px}
+#navigation .phone-copy {font-size:12px}
+#navigation .channel-list {padding-top:8px}
+#navigation .user-panel {height:var(--dock)}
+body:not(.in-room) :is(.call-controls,#stageFoot,#screens,#stageContext,#membersToggle,#chatChannel,#sideTabs,#filesToggle,#chatToggle,#miniMic,#miniDeafen) {display:none}
+body:not(.in-room) .call-welcome {margin:auto;width:min(100%,440px)}
+body:not(.in-room) #emptyPeer .waiting-content {border:0;padding:0}
+#emptyInvite {font-size:12px;padding:6px 8px}
+body:not(.in-room) #joinOpen {height:42px;font-size:14px}
+body:not(.mini-mode) .channel-header {padding:0 var(--edge);height:var(--head);gap:12px;background:var(--surface-muted)}
+.channel-header .channel-symbol {display:none}
+.channel-header>strong {font-size:14px;border-left:1px solid var(--line-strong);padding-left:14px}
+#navToggle {position:relative;margin-left:-6px;color:var(--muted)}
+.shell.nav-hidden:has(.direct-unread:not([hidden])) #navToggle::after,
+.shell:has(#transferCount[data-empty=false]) #filesTab::before {
+  content:"";position:absolute;top:7px;right:3px;width:6px;height:6px;
+  background:var(--accent);border-radius:50%;box-shadow:0 0 0 2px var(--surface-muted)
+}
+#navToggle svg {width:17px;height:17px}
+#stageContext {display:flex;gap:12px;color:var(--quiet);font-size:12px}
+#stageContext::before {content:"/";color:var(--faint)}
+#layoutToggle,#headerInvite {background:none;border:0;width:auto;gap:7px;font-size:13px;padding:0 8px; margin:0}
+#headerInvite:hover,#layoutToggle:hover {background:var(--surface-hover)}
+#headerSettings {margin-left:2px}
+.header-actions {gap:4px}
+#headerSettings svg,#layoutToggle svg {width:16px;height:16px}
+.shell:not(.no-right):has(#rightSidebar) #headerSettings {margin-left:8px}
+@media(min-width:1101px){
+  .shell:not(.no-right) :is(#chatToggle,#membersToggle,#filesToggle) {display:none}
+}
+.shell.sidebar-open:not(.no-right) :is(#chatToggle,#membersToggle,#filesToggle) {display:none}
+
+/* One resizable content area, independent of the messages and roster tabs. */
+body:not(.mini-mode) .shell:not(.no-right) #rightSidebar {
+  position:relative;inset:auto;width:var(--side);box-shadow:none;background:var(--surface-muted)
+}
+body:not(.mini-mode) .shell.sidebar-open:not(.no-right) #rightSidebar {display:flex}
+.shell.sidebar-open:not(.no-right) .call-scroll,.shell.sidebar-open .share-hold {margin-right:0}
+#sideTabs,#sideTabs [role=tablist],#sideTabs [role=tab] {display:flex;align-items:center}
+#sideTabs {justify-content:space-between;flex:none;height:var(--head);padding:0 12px 0 18px;border-bottom:1px solid var(--line)}
+#sideTabs [role=tablist] {gap:18px;height:100%}
+#sideTabs [role=tab] {
+  gap:6px;position:relative;height:100%;padding:0;color:var(--quiet);font-size:13px;
+  background:none;border:0;border-radius:0;font-weight:500
+}
+#sideTabs [role=tab]:is(:hover,[aria-selected=true]) {color:var(--text)}
+#sideTabs [role=tab][aria-selected=true]::after {
+  content:"";position:absolute;bottom:-1px;inset-inline:0;height:2px;background:var(--accent)
+}
+#sideTabs svg {width:16px;height:16px}
+#rightSidebar :is(.members-section,.file-transfers,.chat-section) {max-height:none;min-height:0;flex:1;border:0}
+#rightSidebar .members-section {padding:16px}
+#rightSidebar .member {min-height:46px;font-size:14px}
+#rightSidebar .member-name {font-size:13px}
+#rightSidebar button.member-name {text-align:left;background:none;border:0;padding:6px 0;color:var(--text-secondary)}
+#rightSidebar button.member-name:hover {color:var(--accent)}
+#rightSidebar .member {margin:0}
+#rightSidebar .member.speaking .avatar {box-shadow:0 0 0 2px var(--green)}
+#memberSection h3,#chatSection .chat-heading,#closeTransfers,.chat-start {display:none}
+#fileTransfers :is(h3,label,button,.file-hint,.file-transfer>span) {font-size:12px}
+#rightSidebar .messages {padding:21px 18px 10px;overflow-wrap:anywhere}
+#rightSidebar .message {margin-bottom:20px;line-height:1.55}
+#rightSidebar .message p {font-size:14px;line-height:1.6;color:#e4e4eb;margin-top:4px}
+#rightSidebar .message .message-author {font-weight:550;font-size:13px;color:#b4b9f4}
+#rightSidebar .message.own .message-author {color:#9dc9b4}
+#rightSidebar .message time {font-size:11px;color:#a0a2ad}
+#rightSidebar :is(#chatForm,#directForm) {
+  background:#25262c;margin:10px 14px 14px;border:1px solid var(--line-strong);
+  border-radius:7px;min-height:42px
+}
+#rightSidebar :is(#chatForm,#directForm):focus-within {border-color:#8488cb8c}
+#rightSidebar :is(#chatInput,#directInput) {font-size:13px}
+#directSection .direct-heading {border-bottom:1px solid var(--line);padding:12px 16px}
+@media(max-width:1100px){
+  body.in-room:not(.mini-mode) .shell.sidebar-open:not(.no-right) #rightSidebar {height:calc(100% - var(--dock))}
+  body.in-room:not(.mini-mode) .shell.sidebar-open:not(.no-right) .call-controls {margin-right:calc(-1 * var(--side))}
+}
+
+/* Scale the live video to the available rectangle, unchanged aspect ratio. */
+.in-room:not(.mini-mode) .shell .call-scroll {
+  display:flex;flex-direction:column;overflow:hidden;padding:14px var(--edge) 0;min-height:0
+}
+.in-room:not(.mini-mode) #screens {
+  flex:1;min-height:0;width:100%;display:grid;gap:10px;align-items:stretch;
+  grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1fr)
+}
+.in-room:not(.mini-mode) #screens[data-layout=voice] {display:none}
+.in-room:not(.mini-mode) #screens[data-layout=grid] {
+  grid-template-columns:repeat(2,minmax(0,1fr));grid-auto-rows:minmax(0,1fr);
+}
+.in-room:not(.mini-mode) #screens[data-layout=focus] {
+  grid-template-columns:minmax(0,1fr) minmax(154px,22%);grid-auto-rows:minmax(0,1fr)
+}
+#screens[data-layout=focus] .primary-view {grid-column:1;grid-row:1/span 3}
+#screens[data-layout=focus][data-count="3"] .primary-view {grid-row:1/span 2}
+#screens[data-layout=focus][data-count="2"] .primary-view {grid-row:1}
+#screens[data-layout=focus] .media-card:not(.primary-view) {grid-column:2}
+body:not(.mini-mode) #screens .media-card:not(.on-stage) {display:none}
+body:not(.mini-mode) #screens .media-card.on-stage {
+  display:flex;align-items:stretch;min-height:0;min-width:0;position:relative;
+  overflow:visible;background:none;border:0;border-radius:0;order:0;
+}
+body:not(.mini-mode) #screens .on-stage .video-area:not(.fullscreen-media) {
+  width:100%;height:100%;aspect-ratio:auto;min-height:0;max-height:none;
+  background:transparent;flex:1;border:0;border-radius:0
+}
+#screens .on-stage video {object-fit:contain}
+body:not(.mini-mode) #screens .tile-mixer {display:none}
+body:not(.mini-mode) #screens .media-caption {
+  position:absolute;bottom:8px;left:8px;right:8px;min-height:32px;
+  padding:5px 8px;background:#1b1c20f5;border:1px solid #ffffff1a;border-radius:6px;
+  opacity:0;pointer-events:none;transition:opacity .12s;z-index:1
+}
+body:not(.mini-mode) #screens .media-card:is(:hover,:focus-within) .media-caption {
+  opacity:1;pointer-events:auto
+}
+body:not(.mini-mode) #screens .media-card:is(:not(.local-card),:has(.fullscreen-media)) .media-caption {display:none}
+#screens .media-caption button {font-size:11px}
+#screens .media-caption .avatar {flex:none}
+.focus-tile {display:none}
+body:not(.mini-mode) #screens[data-layout=grid] .on-stage .video-area:not(.fullscreen-media) .focus-tile,
+body:not(.mini-mode) #screens[data-layout=focus] .on-stage:not(.primary-view) .video-area:not(.fullscreen-media) .focus-tile {
+  position:absolute;left:8px;top:8px;display:flex;align-items:center;gap:6px;padding:5px 8px;background:#23242be6;max-width:84%;font-size:12px
+}
+.focus-tile svg {width:14px;height:14px;flex:none}
+.focus-tile span {white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#screens[data-layout=grid] .on-stage,
+#screens[data-layout=focus] .on-stage:not(.primary-view) {aspect-ratio:16/9;width:100%;max-height:100%;align-self:center}
+#screens[data-layout=grid] .media-card.primary-view {outline:1px solid var(--accent-line);outline-offset:2px}
+body:not(.mini-mode) #screens .on-stage .video-area:not(.fullscreen-media) :is(.tile-action,.tile-mini,.watch-toggle,.live-tag) {display:none}
+body:not(.mini-mode) #screens .on-stage .video-area:not(.fullscreen-media) #localStop {display:flex;opacity:0}
+body:not(.mini-mode) #screens .on-stage:hover .video-area #localStop,#screens #localStop:focus-visible {opacity:1}
+body:not(.mini-mode) #screens .on-stage .video-area:not(.fullscreen-media) #localLive.paused {display:flex}
+body:not(.mini-mode) #screens .on-stage:not(.primary-view) .media-caption {padding:5px;gap:4px}
+body:not(.mini-mode) #screens .on-stage:not(.primary-view) .media-caption :is(button,span:not(.avatar)) {display:none}
+.in-room .call-welcome {display:none}
+.in-room:has(#emptyPeer:not([hidden])) #headerInvite {display:none}
+.in-room .header-actions #emptyInvite {color:var(--text-secondary);font-size:12px}
+.in-room .header-actions #emptyInvite svg {width:14px;height:14px}
+.mini-mode #emptyPeer {display:none}
+.in-room:not(.mini-mode) #stageFoot {
+  display:flex;align-items:center;min-height:54px;gap:8px;justify-content:space-between;
+  padding:4px 0 6px;flex:none
+}
+#participants,.person,#stageTools,.person-share,.person-state {display:flex;align-items:center}
+#participants {min-width:0;gap:18px;flex:1}
+.person {gap:7px;min-width:0;position:relative;order:1}
+.person.own:not(.sharing) {order:2}
+.person.presenting {order:-1}
+.person.sharing:not(.presenting) {order:0}
+.person .avatar {width:25px;height:25px;font-size:12px;flex:none}
+.person.speaking .avatar {box-shadow:0 0 0 2px var(--green)}
+.person-name,.person-share,#stageTools button {background:none;border:0;padding:4px 0;color:var(--text-secondary)}
+.person-name {text-overflow:ellipsis;white-space:nowrap;overflow:hidden;max-width:96px;font-size:13px}
+.person-name:hover,.person-name[aria-expanded=true],.person-share:hover {color:var(--accent)}
+.person-state:empty {display:none}
+.person-state svg,.person-share svg {width:14px;height:14px}
+.person-share {color:#b6bcfb;gap:4px;white-space:nowrap;font-size:12px}
+.person-state {color:var(--quiet)}
+#stageTools {gap:3px;flex:none}
+#stageTools button {height:30px;width:30px;display:grid;place-items:center}
+#stageTools button:enabled:hover {background:var(--surface-raised);color:white}
+#stageTools svg {width:16px;height:16px}
+.in-room:not(.mini-mode) .call-scroll:has([data-layout=voice]) #stageFoot {flex:1;justify-content:center}
+#screens[data-layout=voice]+#stageFoot #participants {align-items:start;justify-content:center;gap:clamp(24px,5vw,86px)}
+#screens[data-layout=voice]+#stageFoot .person {flex-direction:column;gap:10px;width:112px}
+#screens[data-layout=voice]+#stageFoot .person .avatar {width:80px;height:80px;font-size:28px}
+#screens[data-layout=voice]+#stageFoot .person-name {font-size:15px;font-weight:500}
+#screens[data-layout=voice]+#stageFoot .person-state {position:absolute;top:57px;right:12px;border-radius:50%;padding:5px;background:#303137}
+#screens[data-layout=voice]+#stageFoot .person-share {padding:6px 10px;background:var(--surface-raised)}
+#screens:not([data-layout=voice])+#stageFoot .person.sharing:not(.presenting) .person-share span {display:none}
+@media(max-width:1100px) {
+  #participants {gap:12px}
+  .person {gap:5px}
+  #stageTools {gap:1px}
+  .person-name {max-width:68px}
+}
+
+/* Keep the five primary actions centered regardless of connection label. */
+.in-room:not(.mini-mode) .call-controls {
+  display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);align-items:center;
+  height:var(--dock);background:var(--surface-muted);padding:0 var(--edge);gap:8px
+}
+.call-controls .connection-panel {padding:0;border:0;min-width:0}
+.call-controls .connection-title {gap:6px}
+.call-controls .dot {display:none}
+.call-controls .signal-meter {margin:0;order:-1}
+.call-controls .connection-title strong {cursor:pointer;font-size:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--muted)}
+.call-controls .connection-title strong:after {font-size:12px;content:attr(data-short)}
+body:not(.mini-mode) .controls-cluster {gap:12px;align-items:center}
+body:not(.mini-mode) .round {border-radius:7px;background:#2a2b32;border-color:#ffffff0e}
+body:not(.mini-mode) .round.disconnect {background:#a54854}
+body:not(.mini-mode) .round.muted-button {background:#39272e}
+body:not(.mini-mode) .round.share-on {background:#233a35}
+body:not(.mini-mode) .round:hover {filter:brightness(1.22)}
+body:not(.mini-mode) .control-separator {margin:0;height:22px}
+#mixToggle {justify-self:end;display:flex;align-items:center;gap:7px;padding:7px 11px;font-size:12px}
+#mixToggle svg,.mix-heading svg {width:16px;height:16px}
+#mixToggle[aria-expanded=true],#mixPin[aria-pressed=true] {color:var(--accent);background:var(--selected)}
+#mixPanel,#statsPanel {
+  position:absolute;bottom:calc(var(--dock) + 56px + var(--hold-height,0px));right:var(--edge);width:290px;z-index:20;
+  background:#222328;box-shadow:0 10px 28px #0004;padding:14px 16px;
+  border-radius:9px;border:1px solid var(--line-strong);max-height:calc(100% - 204px - var(--hold-height,0px) - var(--remote-height,0px));overflow:auto
+}
+#statsPanel {right:auto;left:var(--edge);width:min(530px,95%);font-size:13px}
+#statsPanel :is(h3,strong) {font-size:13px}
+#statsPanel :is(button,p) {font-size:12px}
+#statsPanel .section-heading {margin:0;display:flex;justify-content:space-between}
+#statsPanel h3 {margin:0}
+.mix-heading {display:flex;align-items:center;gap:6px;color:var(--muted)}
+.mix-heading select {flex:1;min-width:0;font-size:13px;padding:5px 7px;background:transparent;border-color:var(--line)}
+#mixPanel .tile-mixer {grid-template-columns:1fr;gap:14px;margin-top:10px;padding:12px 0 0}
+#mixPanel .volume-caption,#mixPanel output {font-size:13px}
+#mixPanel .volume-mute {font-size:12px}
+#mixPanel input {height:18px}
+#remotePanel {flex:none;max-height:32%;overflow:auto;margin-bottom:8px;gap:6px;padding:10px 14px}
+#remotePanel :is(strong,span,button) {font-size:12px}
+#remotePanel>div:empty {display:none}
+#remotePanel>div:last-child {position:sticky;bottom:0;background:inherit}
+#remoteEnd {color:var(--red)}
+.overlay-stop {display:none}
+.fullscreen-media .overlay-stop,.mini-mode .mini-target .overlay-stop {
+  display:block;position:absolute;bottom:10px;left:50%;transform:translateX(-50%);
+  z-index:5;background:#923e4b;color:white;font-size:13px;padding:6px 12px
+}
+#videoScenes {display:flex;padding:3px;gap:3px;background:var(--input);border:1px solid var(--line);border-radius:7px;margin-top:20px}
+#videoScenes button {flex:1;background:transparent;border:0;font-size:13px}
+#videoScenes button:hover {background:var(--surface-hover)}
+#videoScenes button[aria-pressed=true] {background:var(--surface-active);color:var(--text)}
+.mini-mode :is(#mixToggle,#navToggle,#stageFoot,.connection-panel,#stageContext,#mixPanel,#shareHold) {display:none}
+@media(prefers-reduced-motion:no-preference){
+  #mixPanel,#statsPanel,.in-room #navigation {animation:panel-enter .12s ease-out}
+  @keyframes panel-enter {from{opacity:0;translate:0 3px}}
+}
+
+.delivery-status {display:block;color:var(--quiet);font-size:11px;margin-top:3px}

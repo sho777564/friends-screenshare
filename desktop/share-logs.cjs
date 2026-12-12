@@ -6,8 +6,8 @@ const path = require('node:path');
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const CONNECTION_STATES = ['new', 'connecting', 'checking', 'connected', 'completed', 'disconnected', 'failed', 'closed', 'recovering', 'route-probe'];
 const SIGNAL_STATES = ['connected', 'disconnected', 'error'];
-const END_REASONS = ['stopped', 'source-ended', 'source-changed', 'peer-left', 'room-left', 'navigation', 'renderer-exit', 'window-closed', 'app-quit'];
-const METRICS = ['width', 'height', 'fps', 'bitrate', 'encoderTargetBps', 'loss', 'remoteLoss', 'jitterMs', 'captureFps', 'captureWidth', 'captureHeight', 'encodeMs', 'decodeMs', 'jitterBufferMs', 'freezeCount', 'freezeMs', 'droppedFrames', 'concealedSamples'];
+const END_REASONS = ['stopped', 'empty-room', 'source-ended', 'source-changed', 'peer-left', 'room-left', 'navigation', 'renderer-exit', 'window-closed', 'app-quit'];
+const METRICS = ['width', 'height', 'fps', 'bitrate', 'encoderTargetBps', 'loss', 'remoteLoss', 'jitterMs', 'captureFps', 'captureWidth', 'captureHeight', 'encodeMs', 'decodeMs', 'jitterBufferMs', 'freezeCount', 'freezeMs', 'droppedFrames', 'concealedSamples', 'intervalPackets'];
 
 function numbers(source, keys) {
     const result = {};
@@ -65,17 +65,50 @@ function peer(source) {
         protocol: oneOf(source.protocol, ['udp', 'tcp']),
         relayProtocol: oneOf(source.relayProtocol, ['udp', 'tcp', 'tls']),
         ...numbers(source, ['rttMs', 'availableMbps', 'videoCeilingMbps', 'videoTargetWidth', 'videoTargetHeight', 'videoTargetFps', 'audioReserveKbps']),
-        videoBudgetReason: oneOf(source.videoBudgetReason, ['starting', 'stable', 'delay', 'loss', 'bandwidth', 'recovering', 'probing']),
+        videoViewers: bounded(source.videoViewers, 0, 3),
+        ...numbers(source, ['deliveredFps', 'deliveredHeight', 'deliveredLoss', 'deliveredFreezeMs']),
+        videoBudgetReason: oneOf(source.videoBudgetReason, ['starting', 'stable', 'delay', 'loss', 'bandwidth', 'recovering', 'probing', 'paused', 'shared', 'manual']),
         media: Array.isArray(source.media) ? source.media.slice(0, 8).map(media).filter(Boolean) : [],
     };
 }
 
 class ShareLogs {
-    constructor(directory, version) {
+    constructor(directory, version, {maxBytes=100*1024*1024, days=14, sessionBytes=24*1024*1024}={}) {
+        this.maxBytes=maxBytes;
+        this.maxAge=days*86400000;
+        this.sessionBytes=sessionBytes;
         this.directory = directory;
         this.version = version;
         this.active = new Map();
         this.queue = Promise.resolve();
+    }
+
+    // Serialized with writes. Only files with our exact name and a completed
+    // session are disposable. Never follow links or touch user-marked faults.
+    async prune(now=Date.now()) {
+        const active=new Set([...this.active.values()].map(item=>item.file));
+        const candidates=[];
+        for(const entry of await fs.readdir(this.directory,{withFileTypes:true})){
+            const match=/^share-\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d-\d{3}Z-(?:send|receive)-(.+)\.jsonl$/.exec(entry.name);
+            if(!entry.isFile() || !match || !validId(match[1]))continue;
+            const file=path.join(this.directory,entry.name);
+            if(active.has(file))continue;
+            const {size,mtimeMs}=await fs.stat(file);
+            candidates.push({file,size,mtimeMs});
+        }
+        let used=0;
+        for(const {file,size,mtimeMs} of candidates.sort((a,b)=>b.mtimeMs-a.mtimeMs)){
+            if(now-mtimeMs<=this.maxAge && used+size<=this.maxBytes){used+=size;continue;}
+            let ended=false,marked=false;
+            const stream=require('node:fs').createReadStream(file,{encoding:'utf8'});
+            try{
+                for await(const line of require('node:readline').createInterface({input:stream,crlfDelay:Infinity})){
+                    if(line.includes('"type":"mark"')){marked=true;break;}
+                    ended=line.includes('"type":"end"');
+                }
+            } finally {stream.destroy();}
+            if(!marked&&ended)await fs.unlink(file);
+        }
     }
 
     enqueue(write) {
@@ -109,7 +142,7 @@ class ShareLogs {
                 capture: capture(entry.capture), quality: quality(entry.quality),
             };
             await fs.writeFile(file, JSON.stringify(start) + '\n', { flag: 'wx' });
-            this.active.set(entry.id, { file, lastSample: 0 });
+            this.active.set(entry.id, { file, lastSample: 0, bytes:0 });
             return;
         }
         if (!current) return;
@@ -158,13 +191,18 @@ class ShareLogs {
             default:
                 return;
         }
-        await fs.appendFile(current.file, JSON.stringify(record) + '\n');
+        const line=JSON.stringify(record)+'\n';
+        if(current.bytes>=this.sessionBytes && !['mark','end'].includes(entry.type))return;
+        if(entry.type==='mark' && current.marked && current.bytes>=this.sessionBytes)return;
+        await fs.appendFile(current.file,line);
+        current.bytes+=Buffer.byteLength(line);
+        if(entry.type==='mark')current.marked=true;
+        if(entry.type==='end')await this.prune().catch(()=>{});
     }
 
     finishAll(reason) {
         return this.enqueue(async () => {
-            const endings = [...this.active.keys()].map(id => this.writeEntry({ type: 'end', id, reason }));
-            await Promise.allSettled(endings);
+            for(const id of [...this.active.keys()])await this.writeEntry({type:'end',id,reason}).catch(()=>{});
         });
     }
 }
