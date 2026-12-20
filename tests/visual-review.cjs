@@ -122,7 +122,11 @@ async function run() {
     await check('Icon-only call dock retains accessible button names', "['mic','deafen','share','shareSound','leave'].every(id=>$(id).getAttribute('aria-label')) && !document.querySelector('.control-item > span, .controls-labels, #phoneStatus, .header-subtitle, .tips-line')");
     await evaluate("$('lobbyVideo').click()");
     await check('Lobby opens the matching quality preferences', "$('settingsDialog').open && !document.querySelector('[data-settings=video]').hidden && $('lobbyQuality').textContent.includes('1080p')");
-    await evaluate("$('settingsDialog').close();$('settingsOpen').click()");
+    await evaluate("$('settingsDialog').close()");
+    await pause(180);
+    await evaluate("$('settingsOpen').click()");
+    await check('Audio preferences open with device and microphone status', "$('settingsDialog').open && $('myAudioStatus').offsetWidth>0 && $('input').offsetWidth>0");
+    win.webContents.invalidate();
     await shot('02-settings');
     await check('All four settings destinations remain available',"document.querySelectorAll('.settings-nav [data-tab]').length===4");
     await check('Balanced denoising is available in the audio settings', "Array.from($('noiseMode').options).some(option=>option.value==='balanced' && option.textContent.includes('均衡'))");
@@ -228,6 +232,7 @@ async function run() {
     await evaluate("signalHistory.delete(call.peers.get('preview-lin'));sampleTrend()");
     await check('High RTT and loss are visible after reconnect', `$('connectionDetails').title.includes('较差 · 195 ms · 丢包 5.2%') && document.querySelector('.connection-panel').dataset.network==='poor'`);
     await check('Poor media lights only one bar', "countLitBars()===1");
+    await check('Sustained impairment takes precedence over route type', "$('connectionLabel').textContent==='网络较差' && $('connectionDetails').title.includes('直连')");
     await shot('31-network-poor');
     await evaluate(`previewLink.media=[
         {kind:'screen',direction:'receive',width:1280,height:720,bitrate:900000,fps:21,loss:5.2,lossMeasured:true,freezeMs:700},
@@ -237,6 +242,7 @@ async function run() {
     await pause(2200);
     await check('Details separate received video from remote voice feedback and show recovery evidence',
         `$('stats').textContent.includes('的画面 · 卡顿') && $('stats').textContent.includes('接收你的语音 · 良好') && $('stats').textContent.includes('7.0 → 21.0')`);
+    await check('Explicit inbound video loss names the affected participant', "$('connectionLabel').textContent==='收到小林的画面不稳'");
     await shot('32-directional-quality');
     await evaluate(`
         display=previewStream;$('localVideo').srcObject=previewStream;syncControls();
@@ -253,6 +259,7 @@ async function run() {
         `document.querySelector('.stat-peer[data-quality=poor] strong').textContent.includes('丢包 9.4%') &&
          $('advice').textContent.includes('对方实收') && countLitBars()===1`);
     await evaluate("$('statsPanel').scrollIntoView({block:'end'})");
+    await check('Explicit outbound loss identifies the receiving participant', "$('connectionLabel').textContent==='发给小林的画面不稳'");
     await shot('40-viewer-quality');
     await evaluate("call.peers.get('preview-lin').delivered=null;display=null;$('localVideo').srcObject=null;syncControls()");
 
@@ -299,7 +306,7 @@ async function run() {
     win.webContents.send('desktop:viewer-window', { minimized: false });
     await check('Restoring the window resumes on the same stream', "cards.get('preview-lin').video.srcObject===previewStream");
     await check('Shared audio cannot exceed 100 percent',"cards.get('preview-lin').card.querySelectorAll('input')[1].max==='100'");
-    await evaluate("$('stageWatch').click()");
+    await evaluate("cards.get('preview-lin').watch.click()");
     win.webContents.send('desktop:viewer-window', { minimized: true });
     win.webContents.send('desktop:viewer-window', { minimized: false });
     await check('Restoring the window leaves explicitly exited shares stopped', "cards.get('preview-lin').watchPaused && !cards.get('preview-lin').video.srcObject");
@@ -318,11 +325,11 @@ async function run() {
     await check('The viewer renders a collaborator cursor',"remoteTiles.get('preview-lin').list.length===1");
     await evaluate("call.emit('peer-detached',{id:'preview-lin'})");
     await check('Detaching the sharer clears the cursor without dropping the room',"remoteTiles.get('preview-lin').list.length===0 && joined && cards.has('preview-lin')");
-    await evaluate("$('stageFull').click()");await pause(300);await shot('16-fullscreen');
+    await evaluate("cards.get('preview-lin').tools.querySelector('.tile-action').click()");await pause(300);await shot('16-fullscreen');
     await check('Fullscreen uses the original live stream and fills the viewport',"fullscreenArea && cards.get('preview-lin').video.srcObject===previewStream && Math.abs(fullscreenArea.getBoundingClientRect().width-innerWidth)<2 && Math.abs(fullscreenArea.getBoundingClientRect().height-innerHeight)<2");
     await evaluate("document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))");await pause(300);
     await check('Escape restores the same video without reconnecting',"!fullscreenArea && cards.get('preview-lin').video.srcObject===previewStream");
-    await evaluate("$('stageFull').click()");await pause(200);
+    await evaluate("cards.get('preview-lin').tools.querySelector('.tile-action').click()");await pause(200);
     await evaluate("cards.get('preview-lin').watch.click()");await pause(200);
     await check('Pausing from fullscreen returns to the room with a resume button', "!fullscreenArea && cards.get('preview-lin').watchPaused && !cards.get('preview-lin').watch.hidden");
     await evaluate("call.emit('data',{id:'preview-lin',name:'小林',data:{type:'state',screen:false,mic:true}})");
@@ -345,6 +352,40 @@ async function run() {
         "stageView.primary==='preview-qing' && cards.get('preview-qing').video.srcObject===previewStream && cards.get('preview-qing').video.offsetWidth>cards.get('preview-lin').video.offsetWidth");
     await evaluate("$('layoutToggle').click()");
     await shot('41-grid');
+    await check('Each remote view labels its own five controls',"[...cards.values()].every(it=>it.tools.children.length===5&&[...it.tools.children].every(btn=>btn.getAttribute('aria-label').includes(it.username.textContent)))");
+    await evaluate("setSidebar(true,'messages');stageView.people.get('preview-lin').name.click();cards.get('preview-yuan')?.area.focus()");
+    await shot('51-grid-mix',1000,680);
+    await evaluate("cards.get('preview-yuan').tools.querySelector('.tile-action').focus()");
+    await shot('55-tile-controls',1000,680);
+    await check('Each target fits its own video, including narrow roster buttons', `(()=>{
+        const buttons=[...document.querySelectorAll('.on-stage .view-tools button,#participants button:not([hidden])')];
+        return buttons.every(button=>{
+            const r=button.getBoundingClientRect();
+            const parent=button.closest('.video-area,#participants').getBoundingClientRect();
+            return r.width>=24 && r.height>=24 && r.x>=parent.x && r.right<=parent.right+1 && r.bottom<=parent.bottom+1;
+        });
+    })()`);
+    await check('Inline mix leaves every tile clear',"[...document.querySelectorAll('.on-stage video')].every(v=>v.getBoundingClientRect().bottom<=$('mixPanel').getBoundingClientRect().top)");
+    await evaluate("$('mixPin').click()");
+    await evaluate("$('mixPin').focus()");
+    await shot('52-pinned',1000,680);
+    await check('Long names do not push member actions out of the compact footer',`(()=>{
+        const roster=$('participants');
+        const labels=[...roster.querySelectorAll('.person-name')];
+        const original=labels.map(b=>b.textContent);
+        labels.forEach(b=>{if(!b.closest('.own'))b.textContent='南京的朋友abcdefgh0123456789'});
+        const fits=roster.scrollWidth<=roster.clientWidth+1 && [...roster.querySelectorAll('.person-share')].every(b=>b.offsetWidth>=24);
+        labels.forEach((b,i)=>b.textContent=original[i]);return fits;
+    })()`);
+    await check('Closing and reopening chat keeps the pinned mixer accessible',`(()=>{
+        $('closeSide').click();
+        const inDock=$('mixPanel').offsetHeight>0&&!$('rightSidebar').contains($('mixPanel'));
+        $('chatToggle').click();
+        return inDock && stageView.mixing==='preview-lin' && $('mixPanel').offsetHeight>0;
+    })()`);
+    await check('The pinned mixer docks beside video and keeps chat visible', "$('rightSidebar').contains($('mixPanel')) && $('chatInput').offsetWidth>0 && $('screens').getBoundingClientRect().right<=$('mixPanel').getBoundingClientRect().left");
+    await evaluate("$('mixPin').click();$('mixClose').click();document.querySelector('.shell').classList.remove('sidebar-open')");
+    win.setContentSize(1450,940);await pause(200);
     await check('Every tiled share has a visible and named focus action',
         "[...document.querySelectorAll('.on-stage .focus-tile')].filter(b=>b.offsetWidth>0&&b.textContent).length===4");
     await check('Even grid keeps all four live sources visible',
@@ -358,6 +399,22 @@ async function run() {
     await evaluate("display=null;currentSource=null;$('localVideo').srcObject=null;for(const id of ['preview-qing','preview-yuan'])call.emit('data',{id,name:call.peers.get(id).name,data:{type:'state',screen:false,mic:true}});syncControls()");
     await evaluate("call.emit('data',{id:'preview-lin',name:'小林',data:{type:'state',screen:false,mic:true}})");
     await shot('42-voice');
+    await check('Share audio preference stays separate from local listening', `(()=>{
+        const before=deafened, initial=settings.shareAudioDefault;
+        $('shareSound').click();
+        const changed=deafened===before && settings.shareAudioDefault!==initial && $('shareAudioDefault').checked===!initial;
+        $('shareSound').click();
+        return changed && settings.shareAudioDefault===initial && $('shareSound').title.includes('下次');
+    })()`);
+    await check('Own name opens audio settings without toggling the microphone',`(()=>{
+        let clicks=0;const block=e=>{clicks++;e.stopImmediatePropagation()};
+        $('mic').addEventListener('click',block,true);
+        stageView.people.get('me').name.click();
+        $('mic').removeEventListener('click',block,true);
+        return !clicks&&$('settingsDialog').open&&$('micGain').offsetWidth>0;
+    })()`);
+    await shot('54-own-audio');
+    await evaluate("$('settingsDialog').close()");
     await evaluate("call.emit('data',{id:'preview-lin',name:'小林',data:{type:'state',screen:true,mic:true,sound:true}})");
     await shot('10-compact',1000,680);
     await evaluate("$('chatToggle').click()");await shot('11-compact-chat',1000,680);
@@ -368,9 +425,10 @@ async function run() {
            $('participants').children.length===4 && $('memberSection').hidden && !$('chatSection').hidden})()`);
     await evaluate("stageView.people.get('preview-lin').name.click()");
     await shot('43-mixer',1000,680);
+    await evaluate("cards.get('preview-lin').tools.querySelector('.tile-action').focus()");
     await check('Open mixer leaves all shared screen controls reachable',
-        `['stageFull','stageWatch','stageMini','stageFile','stageControl'].every(id=>{
-            const el=$(id),r=el.getBoundingClientRect();
+        `['.tile-action','.watch-toggle','.tile-mini','.send-file','.request-control'].every(selector=>{
+            const el=cards.get('preview-lin').tools.querySelector(selector),r=el.getBoundingClientRect();
             return r.width>0&&el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
         })`);
     await check('Name opens the right pair of independent controls',
@@ -393,11 +451,39 @@ async function run() {
         $('mixClose').click();
         return opened&&document.activeElement===name;
     })()`);
-    await evaluate("$('navToggle').click()");
-    await shot('45-nav',1000,680);
+    // Hidden test windows need Chromium focus emulation to produce native Tab/focusin events.
+    const keyboard=win.webContents.debugger;
+    keyboard.attach('1.3');
+    try{
+        await keyboard.sendCommand('Emulation.setFocusEmulationEnabled',{enabled:true});
+        await evaluate("$('navToggle').click()");
+        await shot('45-nav',1000,680);
+        await check('Overlay navigation takes keyboard focus', "document.activeElement===$('newRoom')");
+        let exited=false;
+        for(let n=0;n<32;n++){
+            for(const type of ['rawKeyDown','keyUp']){
+                await keyboard.sendCommand('Input.dispatchKeyEvent',{type,key:'Tab',code:'Tab',windowsVirtualKeyCode:9});
+            }
+            if(await evaluate("!$('navigation').contains(document.activeElement)")){
+                exited=true;
+                break;
+            }
+        }
+        if(!exited)throw Error('Unable to tab out of navigation');
+        await check('Leaving navigation cannot hide the new focus',`(()=>{
+            const button=stageView.people.get('preview-lin').name;
+            button.focus();
+            const r=button.getBoundingClientRect();
+            return $('navToggle').getAttribute('aria-expanded')==='false'&&button.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+        })()`);
+        await evaluate("$('navToggle').click()");
+    }finally{
+        await keyboard.sendCommand('Emulation.setFocusEmulationEnabled',{enabled:false});
+        keyboard.detach();
+    }
     await evaluate("document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))");
     await check('Closing navigation keeps the selected member panel and video running',
-        "$('navToggle').getAttribute('aria-expanded')==='false' && sidebarVisible() && !$('memberSection').hidden && cards.get('preview-lin').video.srcObject===previewStream");
+        "document.activeElement===$('navToggle') && $('navToggle').getAttribute('aria-expanded')==='false' && sidebarVisible() && !$('memberSection').hidden && cards.get('preview-lin').video.srcObject===previewStream");
     await evaluate("$('membersTab').dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowLeft',bubbles:true}))");
     await check('Left arrow returns to room messages', "!$('chatSection').hidden && $('memberSection').hidden");
 
@@ -430,17 +516,26 @@ async function run() {
                 return rect.width>0&&document.elementFromPoint(rect.left+rect.width/2,rect.top+rect.height/2)===button;
             };
             await toggleFullscreen(surface);
-            window.fullscreenStopAccessible=visibleStop();
+            // Native resize acknowledgements may precede the first frame at the new size.
+            const stopReachable=async()=>{
+                for(let i=0;i<20;i++){
+                    if(visibleStop())return true;
+                    await new Promise(resolve=>setTimeout(resolve,25));
+                }
+                return false;
+            };
+            window.fullscreenStopAccessible=await stopReachable();
             await exitFullscreen();
             await enterMini('preview-lin');
-            window.miniStopAccessible=visibleStop();
+            window.miniStopAccessible=await stopReachable();
             await native.mini(false);
             restoreMiniView();
             await remoteSession.stopControl();
         }finally{call.sendControl=originalSend;}
     })()`);
-    await check('Ending collaboration remains reachable in fullscreen and mini and hides after stopping',
-        "fullscreenStopAccessible && miniStopAccessible && [...document.querySelectorAll('.overlay-stop')].every(b=>b.hidden)");
+    await check('Ending collaboration remains reachable in fullscreen','fullscreenStopAccessible');
+    await check('Ending collaboration remains reachable in mini view','miniStopAccessible');
+    await check('Ending collaboration hides all stop buttons',"[...document.querySelectorAll('.overlay-stop')].every(b=>b.hidden)");
     await check('The first click after approval reaches the remote input channel',"remotePreviewInputs.filter(input=>input.type==='button').map(input=>input.action).join(',')==='down,up'");
     await evaluate("toast('未找到保存的输出设备，已切换为系统默认设备。',true)");
     await shot('20-device-feedback');
@@ -454,7 +549,7 @@ async function run() {
     await evaluate("document.querySelector('[data-type=window]').click()");
     await evaluate("document.querySelector('[data-type=window]').dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowLeft',bubbles:true}))");
     await check('Source tabs support keyboard navigation and clear a stale selection',"document.querySelector('[data-type=screen]').getAttribute('aria-selected')==='true' && sourceType==='screen' && !selectedSource && $('startShare').disabled");
-    await evaluate("$('shareDialog').close();$('stageMini').click()");await pause(300);
+    await evaluate("$('shareDialog').close();cards.get('preview-lin').tools.querySelector('.tile-mini').click()");await pause(300);
     await shot('15-mini',640,520);
     const bounds=await evaluate(`JSON.stringify({size:[innerWidth,innerHeight],controls:[...cards.get('preview-lin').card.querySelectorAll('.volume-control')].map(el=>{const r=el.getBoundingClientRect();return {width:r.width,top:r.top,bottom:r.bottom}}),body:document.body.className})`);
     fs.writeFileSync(path.join(directory,'layout-check.json'),bounds);
@@ -579,6 +674,12 @@ async function run() {
     await check('The private conversation opens in the sidebar without leaving the call or changing room messages',
         "!$('directSection').hidden && $('chatSection').hidden && $('directTitle').textContent==='北京同学' && $('directMessages').textContent.includes('今晚一起看吗？') && joined && $('messages').querySelectorAll('.message').length>=2 && contactRow.querySelector('.direct-unread').hidden");
     await shot('36-private-chat');
+    await evaluate("directInput.value='私信草稿';directInput.dispatchEvent(new Event('input'));chatInput.value='房间草稿';$('closeSide').click();$('chatToggle').click()");
+    await check('Reopening messages restores the private recipient and separate drafts', "document.activeElement===directInput&&directInput.value==='私信草稿'&&$('directRecipient').textContent==='私信给 北京同学'&&chatInput.value==='房间草稿'&&$('chatSection').hidden");
+    await shot('53-resume-private');
+    await evaluate("$('membersTab').click();$('messagesTab').click()");
+    await check('Switching tabs retains the same private conversation', "document.activeElement===directInput&&directInput.value==='私信草稿'");
+    await evaluate("directInput.value='';chatInput.value=''");
     await evaluate("$('chatChannel').click()");
     await check('The room chat action returns from private messages to the original room chat',
         "$('directSection').hidden && !$('chatSection').hidden && $('messages').querySelectorAll('.message').length>=2");

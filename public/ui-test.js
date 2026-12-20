@@ -122,8 +122,8 @@ async function runUISmoke() {
         check('Update notice provides the download-and-restart action without installing automatically',!$('updateBanner').hidden&&!$('updateDownload').hidden&&$('updateInstall').hidden&&$('updateBannerAction').textContent==='更新并重启');
         renderUpdate({state:'unconfigured'});
         const original = cards.get(peer).video.srcObject;
-        check('Room toolbar targets the first simulated sharer',stageView.primary===peer&&$('stageMini').offsetWidth>0);
-        $('stageMini').click();
+        check('The first simulated sharer has a mini player action',stageView.primary===peer&&cards.get(peer).tools.querySelector('.tile-mini').offsetWidth>0);
+        cards.get(peer).tools.querySelector('.tile-mini').click();
         await until(() => document.body.classList.contains('mini-mode'));
         const mini = await native.testMini();
         await until(() => innerWidth === mini.bounds.width);

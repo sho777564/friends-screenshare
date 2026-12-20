@@ -3,7 +3,14 @@ const remoteSession=new FriendsRemote.Remote(call,native?.remote),remoteTiles=ne
 function placePointer(cursor,p,area,video){const r=area.getBoundingClientRect(),scale=Math.min(r.width/(video.videoWidth||r.width),r.height/(video.videoHeight||r.height)),w=(video.videoWidth||r.width)*scale,h=(video.videoHeight||r.height)*scale;cursor.style.left=((r.width-w)/2+p.x*w)+'px';cursor.style.top=((r.height-h)/2+p.y*h)+'px';}
 function drawPointers(tile,list){const keep=new Set();for(const p of list){keep.add(p.id);let el=tile.pointers.get(p.id);if(!el){el=document.createElement('span');el.className='coop-cursor';tile.pointers.set(p.id,el);tile.overlay.append(el);}el.textContent='➤ '+(remoteSession.control?.actor===p.id?'我':p.name);el.style.color=p.color;const pos=remoteSession.control?.peer===tile.id&&remoteSession.control.actor===p.id&&tile.moved?tile.point:p;placePointer(el,pos,tile.area,tile.video);}for(const [id,el]of tile.pointers)if(!keep.has(id)){el.remove();tile.pointers.delete(id);}tile.list=list;tile.overlay.hidden=!list.length;}
 function setupRemoteTile(id,item){if(remoteTiles.has(id))return;const area=item.video.parentElement;area.tabIndex=0;area.classList.add('remote-surface');const overlay=document.createElement('div');overlay.className='coop-pointers';overlay.hidden=true;area.append(overlay);
-    const request=document.createElement('button');request.className='request-control';request.textContent='一起操作';request.setAttribute('aria-label','请求与 '+(call.peers.get(id)?.name||'朋友')+' 一起操作桌面');request.onclick=()=>run(()=>{if(!native?.remote)throw new Error('所有成员需要 2.4 桌面版');remoteSession.request(id);},'remote');item.card.querySelector('.media-caption').append(request);
+    const request=document.createElement('button');
+    request.className='request-control';
+    request.innerHTML=icon('pointer');
+    request.onclick=()=>run(()=>{
+        if(!native?.remote)throw new Error('所有成员需要 2.4 桌面版');
+        remoteSession.request(id);
+    },'remote');
+    item.tools.insertBefore(request,item.watch);
     // Fullscreen and floating viewers hide the room banner. Keep revocation in reach.
     const stop=document.createElement('button');
     stop.className='overlay-stop';
@@ -30,7 +37,14 @@ function renderRemote(){const r=remoteSession;$('remotePanel').hidden=!r.request
     for(const [id,t]of remoteTiles){
         t.stop.hidden=$('remoteEnd').hidden;
         t.stop.textContent=$('remoteEnd').textContent;
-        const active=r.control?.peer===id;t.area.classList.toggle('controlling',active);t.request.disabled=call.peers.get(id)?.controlProtocol!==2||!!r.hosts.size||!!r.control||!!r.requested||!!r.requests.size||!!r.authorizing;t.request.title=call.peers.get(id)?.controlProtocol===2?'请求这位成员允许操作其桌面':'所有成员需要更新到 2.4';t.request.textContent=active?'正在协作':'一起操作';if(!active){
+        const active=r.control?.peer===id;
+        const supported=call.peers.get(id)?.controlProtocol===2;
+        t.area.classList.toggle('controlling',active);
+        t.request.disabled=!supported||!!r.hosts.size||!!r.control||!!r.requested||!!r.requests.size||!!r.authorizing;
+        t.request.dataset.action=active?'正在协作':supported?'请求一起操作':'协作需要双方更新客户端';
+        const item=cards.get(id);
+        if(item)labelViewTools(item,item.username.textContent);
+        if(!active){
             t.moved=false;
             if(t.pointerId!==null&&t.area.hasPointerCapture(t.pointerId))t.area.releasePointerCapture(t.pointerId);
             t.pointerId=null;
@@ -38,7 +52,7 @@ function renderRemote(){const r=remoteSession;$('remotePanel').hidden=!r.request
     requestAnimationFrame(layoutMedia);
 }
 $('remoteEnd').onclick=()=>run(()=>remoteSession.stop());$('remoteEsc').onclick=()=>{remoteSession.sendInput({type:'key',action:'down',vk:27});remoteSession.sendInput({type:'key',action:'up',vk:27});};
-remoteSession.addEventListener('state',renderRemote);remoteSession.addEventListener('state',refreshStageTools);call.addEventListener('compatibility',refreshStageTools);remoteSession.addEventListener('error',e=>reportError('remote',e.detail.message));
+remoteSession.addEventListener('state',renderRemote);remoteSession.addEventListener('error',e=>reportError('remote',e.detail.message));
 remoteSession.addEventListener('cursors',e=>{const t=remoteTiles.get(e.detail.peer);if(t)drawPointers(t,e.detail.cursors);if(remoteSession.control?.peer===e.detail.peer){const owner=e.detail.ownerPeer;$('remoteBusy').textContent=owner==='local'?'共享方正在本地操作，远程自动让行':owner&&owner!==remoteSession.control.actor?(call.peers.get(owner)?.name||'另一位成员')+' 正在操作，稍后点击接手':'各人指针独立移动，点击和键盘自动协调';}});
 remoteSession.addEventListener('busy',e=>{$('remoteBusy').textContent=e.detail.reason==='protected'?'目标窗口拒绝输入（可能为管理员或安全窗口）':e.detail.reason==='remote'?'另一位成员正在操作，稍后点击接手':'本地输入或焦点冲突，远程暂缓；请稍后点击目标继续';});
 call.addEventListener('peer',e=>{const item=cards.get(e.detail.id);if(item)setupRemoteTile(e.detail.id,item);});call.addEventListener('compatibility',renderRemote);call.addEventListener('peerleft',e=>remoteTiles.delete(e.detail.id));

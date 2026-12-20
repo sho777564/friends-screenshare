@@ -31,7 +31,7 @@
           <div id="channelMembers" class="channel-members">
             <p>加入后，朋友会出现在这里</p>
           </div>
-          <button id="chatChannel" class="channel"><span data-icon="chat"></span><span>消息</span></button>
+          <button id="chatChannel" class="channel"><span data-icon="chat"></span><span>房间消息</span></button>
           <button id="invite" class="invite-link"><span data-icon="userPlus"></span>邀请朋友</button>
           <section class="phone-book">
             <div class="section-heading">
@@ -120,13 +120,6 @@
           </div>
           <div id="stageFoot">
             <div id="participants" role="group" aria-label="通话成员"></div>
-            <div id="stageTools" role="group" aria-label="共享画面操作">
-              <button id="stageFile" title="发送文件" aria-label="发送文件" data-icon="sendFile"></button>
-              <button id="stageControl" title="请求一起操作" aria-label="请求一起操作" data-icon="pointer"></button>
-              <button id="stageWatch" title="退出观看" aria-label="退出观看" data-icon="screenOff"></button>
-              <button id="stageMini" title="小窗观看" aria-label="小窗观看" data-icon="mini"></button>
-              <button id="stageFull" title="全屏观看" aria-label="全屏观看" data-icon="fullscreen"></button>
-            </div>
           </div>
           <div id="statsPanel" class="stats-panel" hidden>
             <div class="section-heading">
@@ -168,10 +161,8 @@
               <div class="share-buttons">
                 <button id="share" class="round" title="共享屏幕" data-icon="screen"></button>
                 <button id="changeShare" class="change-source" title="更换共享内容" aria-label="更换共享内容" data-icon="chevronDown" hidden></button>
+                <button id="shareSound" class="round" title="下次共享带声音" aria-label="下次共享带声音" data-icon="speaker"></button>
               </div>
-            </div>
-            <div class="control-item">
-              <button id="shareSound" class="round" title="共享声音：开启" data-icon="speaker"></button>
             </div>
             <span class="control-separator"></span>
             <div class="control-item">
@@ -231,10 +222,11 @@
             <button id="removeChatImage" type="button" title="移除图片" aria-label="移除图片" data-icon="close"></button>
           </div>
           <p id="chatImageProgress" class="chat-image-progress" role="status" hidden></p>
+          <label for="chatInput" class="recipient">一起看 · 发给全体成员</label>
           <form id="chatForm">
             <input type="file" id="chatImagePicker" accept="image/png,image/jpeg,image/webp,image/gif" hidden>
             <button id="addChatImage" type="button" title="添加图片（也可以粘贴或拖入）" aria-label="添加图片" data-icon="plus"></button>
-            <input id="chatInput" aria-label="发送消息" placeholder="发条消息…" maxlength="2000" autocomplete="off">
+            <input id="chatInput" aria-label="发送到一起看全体成员" placeholder="发条消息…" maxlength="2000" autocomplete="off">
             <button id="sendMessage" title="发送消息" aria-label="发送消息" disabled data-icon="send"></button>
           </form>
         </section>
@@ -247,6 +239,7 @@
             <button type="button" id="closeDirect" class="icon-button" aria-label="关闭私信" title="关闭私信" data-icon="close"></button>
           </div>
           <div id="directMessages" class="messages" aria-label="私信记录" role="log"></div>
+          <label for="directInput" class="recipient" id="directRecipient"></label>
           <form id="directForm">
             <input id="directInput" aria-label="私信内容" placeholder="发条私信…" maxlength="1000" autocomplete="off">
             <button id="sendDirect" type="submit" aria-label="发送私信" title="发送私信" disabled data-icon="send"></button>
@@ -324,7 +317,7 @@
         <button class="dialog-close" data-close="settingsDialog" aria-label="关闭"><span data-icon="close"></span></button>
         <section data-settings="audio">
           <h2>语音与音量</h2>
-          <p class="muted">让每一句话清楚，也保留媒体原本的声音。</p>
+          <p class="muted" id="myAudioStatus" role="status">设置麦克风、扬声器和声音处理。</p>
           <h3 class="setting-section-title">音频设备</h3>
           <div class="settings-grid">
             <label>

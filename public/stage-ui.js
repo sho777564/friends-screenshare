@@ -10,14 +10,31 @@ function setNavigation(open){
     document.querySelector('.shell').classList.toggle('nav-hidden',!open);
     $('navToggle').setAttribute('aria-expanded',String(open));
 }
+function resumeMessages(){
+    if(activeDirect){
+        setSidebar(true,'messages');
+        directInput.focus();
+        readActiveDirect();
+    }else openRoomChat();
+}
+function placeMixer(visible=sidebarVisible()){
+    const panel=$('mixPanel');
+    const dock=visible && stageView.pinned && stageView.mixing?$('rightSidebar'):document.querySelector('.main-call');
+    if(panel.parentElement===dock)return;
+    const next=dock===$('rightSidebar')?null:dock.querySelector('.call-controls');
+    const focused=panel.contains(document.activeElement)?document.activeElement:null;
+    dock.insertBefore(panel,next);
+    focused?.focus({preventScroll:true});
+}
 function syncSidebarState(){
     const visible=sidebarVisible();
+    placeMixer(visible);
     for(const [i,id] of ['chatToggle','membersToggle','filesToggle'].entries()){
         $(id).setAttribute('aria-expanded',String(visible && stageView.panel===panelTabs[i]));
     }
 }
 function setSidebar(open,panel='messages'){
-    if(open && panel!=='messages')closeDirectConversation();
+    if(open)$('directSection').hidden=panel!=='messages'||!activeDirect;
     stageView.panel=panel;
     const shell=document.querySelector('.shell');
     shell.classList.toggle('no-right',!open);
@@ -40,7 +57,7 @@ function openRoomChat(){
     $('chatInput').focus();
 }
 function browseTab(key) {
-    if(key==='messages')openRoomChat();
+    if(key==='messages')resumeMessages();
     else setSidebar(true,key);
 }
 function closeStats(){
@@ -66,23 +83,27 @@ function closeMix(restore=false){
 function showMix(id, trigger){
     const item=cards.get(id);
     if(!item)return;
+    const origin=trigger?.currentTarget||stageView.mixTrigger||$('mixToggle');
+    const switching=document.activeElement===$('mixPerson');
     closeStats();
     closeMix();
     stageView.mixing=id;
-    stageView.mixTrigger=trigger?.currentTarget;
+    stageView.mixTrigger=origin;
     $('mixPanel').append(item.card.querySelector('.tile-mixer'));
+    placeMixer();
     $('mixPanel').hidden=false;
     $('mixPerson').value=id;
     $('mixToggle').setAttribute('aria-expanded','true');
     stageView.people.get(id)?.name.setAttribute('aria-expanded','true');
-    if(trigger?.detail===0)$('mixPanel').querySelector('input')?.focus();
+    if(switching)$('mixPerson').focus();
+    else if(trigger?.detail===0)$('mixPanel').querySelector('input')?.focus();
 }
 function stagePerson(person){
     const id=person.id;
     const row=document.createElement('div'), name=document.createElement('button');
     row.className=person.own?'person own':'person';
     name.className='person-name';
-    name.setAttribute('aria-controls',person.own?'mic':'mixPanel');
+    name.setAttribute('aria-controls',person.own?'settingsDialog':'mixPanel');
     const avatar=makeAvatar(person.name,true,person.own?null:id);
     const state=document.createElement('span');
     state.className='person-state';
@@ -90,7 +111,7 @@ function stagePerson(person){
     action.className='person-share';
     if(!person.own)bindFileTarget(row,id,person.name);
     name.onclick=e=>{
-        if(person.own)return $('mic').click();
+        if(person.own)return openSettings('audio');
         if(stageView.mixing===id)closeMix();
         else showMix(id,e);
     };
@@ -121,8 +142,9 @@ function updateStage(names){
         }else{
             document.querySelector('.call-welcome').append($('emptyPeer'));
             document.querySelector('.user-panel').before(panel);
-            if($('directSection').hidden)setSidebar(false);
             view.primary=null;
+            if(activeDirect)closeDirectConversation();
+            setSidebar(false);
         }
         syncSidebarState();
     }
@@ -147,7 +169,8 @@ function updateStage(names){
         const label=n.own?'我':n.name;
         if(name.textContent!==label){
             name.textContent=label;
-            name.title=n.own?'开关麦克风':'调节 '+label+' 的音量';
+            name.title=n.own?'我的麦克风与声音设置':'调节 '+label+' 的音量';
+            name.setAttribute('aria-label',name.title);
             avatar.textContent=Array.from(label)[0];
             if(!n.own){
                 bindFileTarget(avatar,n.id,label,true);
@@ -203,6 +226,7 @@ function layoutMedia(){
                 caption.textContent=label;
                 button.innerHTML=icon('pin');
                 button.append(caption);
+                if(id!=='me')labelViewTools(cards.get(id),label);
             }
         }
         card.classList.toggle('on-stage',!!id);
@@ -226,15 +250,24 @@ function layoutMedia(){
         action.title=paused?'恢复观看 '+n.name:'主画面 · '+n.name;
         action.setAttribute('aria-label',action.title);
     }
-    refreshStageTools();
+    // Keep the visible roster order and Tab order identical, also after changing primary.
+    const roster=$('participants');
+    const rank=n=>n.id===view.primary?0:(n.own?!!display:n.screen)?1:n.own?3:2;
+    const ordered=[...view.names].sort((a,b)=>rank(a)-rank(b));
+    ordered.forEach(({id},index)=>{
+        const row=view.people.get(id).row;
+        if(row===roster.children[index])return;
+        if(roster.moveBefore)roster.moveBefore(row,roster.children[index]);
+        else roster.insertBefore(row,roster.children[index]);
+    });
 }
-function refreshStageTools(){
-    const item=cards.get(stageView.primary);
-    $('stageTools').hidden=!item;
-    if(!item)return;
-    const request=item.card.querySelector('.request-control');
-    $('stageControl').disabled=!request||request.disabled;
-    $('stageControl').title=request?.title||'一起操作';
+function labelViewTools(item,name){
+    item.tools.setAttribute('aria-label',name+' 的共享');
+    for(const button of item.tools.children){
+        const label=button.dataset.action+' · '+name;
+        button.title=label;
+        button.setAttribute('aria-label',label);
+    }
 }
 
 function setupStage(){
@@ -253,9 +286,18 @@ function setupStage(){
     });
     bounds.observe($('shareHold'));
     bounds.observe($('remotePanel'));
-    $('navToggle').onclick=()=>setNavigation($('navToggle').getAttribute('aria-expanded')!=='true');
-    $('voiceChannel').onclick=()=>{if(!joined)run(quickJoin);else setNavigation(false);};
-    $('chatToggle').onclick=()=>sidebarVisible()&&stageView.panel==='messages'&&$('directSection').hidden?setSidebar(false):openRoomChat();
+    $('navToggle').onclick=()=>{
+        const open=$('navToggle').getAttribute('aria-expanded')!=='true';
+        setNavigation(open);
+        if(joined&&open)$('newRoom').focus();
+    };
+    // The in-call navigation floats over the stage. Close it before focus can go behind it.
+    document.addEventListener('focusin',e=>{
+        if(joined && $('navToggle').getAttribute('aria-expanded')==='true' &&
+            !e.target.closest('#navigation,#navToggle,dialog,[popover]'))setNavigation(false);
+    });
+    $('voiceChannel').onclick=()=>{if(!joined)run(quickJoin);else {setNavigation(false);$('navToggle').focus();}};
+    $('chatToggle').onclick=()=>sidebarVisible()&&stageView.panel==='messages'?setSidebar(false):resumeMessages();
     $('chatChannel').onclick=openRoomChat;
     $('membersToggle').onclick=()=>setSidebar(true,'members');
     $('closeSide').onclick=()=>{setSidebar(false);$('chatToggle').focus();};
@@ -272,7 +314,7 @@ function setupStage(){
     };
     $('participants').onkeydown=e=>{
         if(!['ArrowLeft','ArrowRight','Home','End'].includes(e.key))return;
-        const buttons=[...$('participants').querySelectorAll('.person-name')].sort((a,b)=>a.getBoundingClientRect().left-b.getBoundingClientRect().left);
+        const buttons=[...$('participants').querySelectorAll('.person-name')];
         const current=buttons.indexOf(e.target);
         if(current<0)return;
         e.preventDefault();
@@ -287,25 +329,26 @@ function setupStage(){
     $('mixClose').onclick=()=>closeMix(true);
     $('mixPin').onclick=()=>{
         stageView.pinned=!stageView.pinned;
+        placeMixer();
         $('mixPin').setAttribute('aria-pressed',String(stageView.pinned));
         $('mixPin').title=stageView.pinned?'取消固定':'固定混音器';
+        $('mixPin').setAttribute('aria-label',$('mixPin').title);
     };
-    for(const [button,selector] of Object.entries({stageFile:'.send-file',stageControl:'.request-control',
-        stageMini:'.tile-mini',stageFull:'.tile-action',stageWatch:'.watch-toggle'})){
-        $(button).onclick=()=>cards.get(stageView.primary)?.card.querySelector(selector)?.click();
-    }
     document.addEventListener('pointerdown',e=>{
         if(!e.target.closest || document.querySelector('dialog[open],:popover-open'))return;
         if(joined&&!e.target.closest('#navigation,#navToggle'))setNavigation(false);
         if(!e.target.closest('#statsPanel,.connection-panel'))closeStats();
-        if(!stageView.pinned&&!e.target.closest('#mixPanel,#mixToggle,.person-name,.member-name'))closeMix();
+    });
+    // Collapsing the inline mixer moves the video, so wait until the click has landed.
+    document.addEventListener('click',e=>{
+        if(!stageView.pinned && stageView.mixing && !e.target.closest?.('#mixPanel,#mixToggle,.person-name,.member-name'))closeMix();
     });
     document.addEventListener('keydown',e=>{
         if(e.key!=='Escape'||e.isComposing||document.querySelector('dialog[open],:popover-open'))return;
         if(fullscreenArea || e.target.closest?.('.controlling'))return;
-        if(stageView.mixing)closeMix(true);
+        if(joined&&$('navToggle').getAttribute('aria-expanded')==='true'){setNavigation(false);$('navToggle').focus();}
+        else if(stageView.mixing)closeMix(true);
         else if(!$('statsPanel').hidden){closeStats();$('connectionDetails').focus();}
-        else if(joined&&$('navToggle').getAttribute('aria-expanded')==='true'){setNavigation(false);$('navToggle').focus();}
         else if(innerWidth<=1100&&sidebarVisible())$('closeSide').click();
         else return;
         e.preventDefault();e.stopImmediatePropagation();

@@ -29,7 +29,7 @@ function setupDirect(phone){
     directController=new FriendsDirect.Messages(phone,localStorage);
     directController.addEventListener('change',({detail:{id,received}})=>{
         if(activeDirect===id){
-            if(received&&document.hasFocus()&&sidebarVisible()){
+            if(received&&document.hasFocus()&&!$('directSection').hidden&&sidebarVisible()){
                 try{directController.markRead(id);}catch{}
             }
             renderDirect(received);
@@ -42,9 +42,10 @@ function setupDirect(phone){
 function closeDirectConversation(){
     if(!activeDirect)return;
     directDrafts.set(activeDirect,directInput.value);
+    directInput.value='';
     activeDirect=null;
     $('directSection').hidden=true;
-    $('chatSection').hidden=false;
+    $('chatSection').hidden=stageView.panel!=='messages';
     directMessages.replaceChildren();
 }
 function openDirectConversation(id){
@@ -61,7 +62,7 @@ function openDirectConversation(id){
     readActiveDirect();
 }
 function readActiveDirect(){
-    if(activeDirect&&sidebarVisible()&&document.hasFocus()){
+    if(activeDirect&&!$('directSection').hidden&&sidebarVisible()&&document.hasFocus()){
         try{directController.markRead(activeDirect);}catch{}
     }
 }
@@ -80,6 +81,10 @@ function renderDirect(scrollToEnd=false){
     const contact=phone.contacts.get(activeDirect);
     if(!contact){$('closeDirect').click();return;}
     $('directTitle').textContent=contact.name;
+    const recipient='私信给 '+contact.name;
+    $('directRecipient').textContent=recipient;
+    $('directRecipient').title=recipient;
+    directInput.setAttribute('aria-label',recipient);
     const online=phone.online(activeDirect);
     $('directStatus').textContent=online?'在线 · 私信':'暂不在线 · 私信';
     $('directInput').placeholder=online?'发条私信…':'对方在线后可发送';

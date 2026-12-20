@@ -71,6 +71,7 @@ function syncShareLogControls() {
     $('markShareStall').hidden = !native?.shareLogs;
 }
 for(const id of Object.keys(initial)){const el=$(id);if(!el)continue;if(el.type==='checkbox')el.checked=!!settings[id];else el.value=String(settings[id]);}
+soundEnabled=settings.shareAudioDefault;
 function paintRange(range){
     const fraction=(Number(range.value)-Number(range.min))/(Number(range.max)-Number(range.min));
     range.style.setProperty('--fill',fraction*100+'%');
@@ -88,17 +89,26 @@ function syncControls(){
     for(const id of ['mic','miniMic']){buttonIcon(id,off?'micOff':'mic');$(id).classList.toggle('muted-button',off);$(id).setAttribute('aria-label',off?'开启麦克风':'静音麦克风');$(id).title=$(id).getAttribute('aria-label')+' · Ctrl+Shift+M';}
     if(rawMic&&settings.inputMode==='ptt'&&!micMuted) $('mic').title='按住空格说话 · Ctrl+Shift+M';
     $('myState').textContent=!joined?'离线':deafened?'耳机静音':off?'麦克风静音':'语音已连接';
-    for(const id of ['deafen','miniDeafen']){$(id).classList.toggle('muted-button',deafened);$(id).setAttribute('aria-label',deafened?'取消耳机静音':'耳机静音');$(id).title=$(id).getAttribute('aria-label')+' · Ctrl+Shift+D';}
+    $('myAudioStatus').textContent=joined?$('myState').textContent+' · 调整音量不会开启麦克风':'设置麦克风、扬声器和声音处理。';
+    for(const id of ['deafen','miniDeafen']){$(id).classList.toggle('muted-button',deafened);$(id).setAttribute('aria-label',deafened?'恢复本地收听':'本地静音（同时关闭麦克风）');$(id).title=$(id).getAttribute('aria-label')+' · Ctrl+Shift+D';}
     buttonIcon('share',display?'stop':'screen');
     $('share').classList.toggle('share-on',!!display);$('share').title=display?'停止屏幕共享':'共享屏幕';$('share').setAttribute('aria-label',display?'停止屏幕共享':'共享屏幕');
-    $('shareSound').classList.toggle('muted-button',!soundEnabled);$('shareSound').title=soundEnabled?'共享声音：开启':'共享声音：静音';buttonIcon('shareSound',soundEnabled?'speaker':'speakerOff');$('shareSound').setAttribute('aria-label',soundEnabled?'静音共享声音':'开启共享声音');
+    const soundButton=$('shareSound');
+    const withSound=display?soundEnabled:settings.shareAudioDefault;
+    const soundText=display?(withSound?'共享有声':'共享无声'):(withSound?'下次带声':'下次无声');
+    soundButton.classList.toggle('muted-button',!withSound);
+    soundButton.title=shareHold?'共享已暂停':display
+        ?(withSound?'停止向对方发送共享声音':'向对方发送共享声音')
+        :(withSound?'下次共享带声音，点击关闭':'下次共享不带声音，点击开启');
+    soundButton.setAttribute('aria-label',display?'向对方发送共享声音':'下次共享带声音');
+    soundButton.innerHTML=icon(withSound?'speaker':'speakerOff')+'<span>'+soundText+'</span>';
     for(const id of ['mic','miniMic','share','shareSound','deafen','miniDeafen'])$(id).disabled=!joined;
     $('leave').disabled=!joined&&!call.socket;
     $('joinOpen').hidden=joined||!!call.socket;
     for(const id of ['mic','miniMic'])$(id).setAttribute('aria-pressed',String(!off));
     for(const id of ['deafen','miniDeafen'])$(id).setAttribute('aria-pressed',String(deafened));
     $('share').setAttribute('aria-pressed',String(!!display));
-    $('shareSound').setAttribute('aria-pressed',String(soundEnabled));
+    soundButton.setAttribute('aria-pressed',String(withSound));
     $('shareSound').disabled=!joined||!!shareHold;
     $('localLive').classList.toggle('paused',!!shareHold);
     $('localLive').textContent=shareHold?'共享已暂停':'正在共享';
@@ -153,9 +163,13 @@ function renderMembers(){
     $('memberCount').textContent=String(names.length);$('members').replaceChildren();$('channelMembers').replaceChildren();
     for(const person of names){
         const row=document.createElement('div');row.className='member'+(person.speaking?' speaking':'');row.dataset.member=person.id;
-        const name=document.createElement(person.own?'span':'button');name.className='member-name';name.textContent=person.name+(person.own?'（你）':'');
+        const name=document.createElement('button');name.className='member-name';name.textContent=person.name+(person.own?'（你）':'');
         const state=document.createElement('span');state.className='member-state';state.innerHTML=person.deafened?icon('headphones'):person.mic===false?icon('micOff'):'';
-        if(!person.own){
+        if(person.own){
+            name.title='我的麦克风与声音设置';
+            name.setAttribute('aria-controls','settingsDialog');
+            name.onclick=()=>openSettings('audio');
+        }else{
             name.title='调节 '+person.name+' 的音量';
             name.setAttribute('aria-controls','mixPanel');
             name.onclick=e=>showMix(person.id,e);
@@ -292,11 +306,26 @@ function renderNetworkStatus() {
             loss === null ? null : '丢包 ' + loss.toFixed(1) + '%'].filter(Boolean).join(' · ');
         description = grade + ' · ' + measurement;
     }
-    $('connectionLabel').textContent = title;
-    $('connectionLabel').dataset.short = title.endsWith('直连') ? '直连' : title.includes('路中继') ? '中继' : title;
+    const route=title.endsWith('直连')?'直连':title.includes('路中继')?'中继':title;
+    let summary=tone==='poor'?'网络较差':tone==='warning'?'网络波动':route;
+    // Only attribute sustained video loss to a specific direction with fresh evidence.
+    if(tone==='poor' && loss>=5){
+        const affected=samples.filter((_,i)=>trends[i].loss>=5);
+        if(affected.length===1){
+            const peer=affected[0];
+            const outgoing=display && !shareHold && peer.deliveredLoss>=5;
+            const incoming=peer.media.some(m=>m.kind==='screen' && m.direction==='receive' &&
+                m.lossMeasured && m.loss>=5) && !cards.get(peer.id)?.watchPaused;
+            if(!!outgoing!==!!incoming){
+                const who=displayPeerName(peer.id,peer.name);
+                summary=outgoing?'发给'+who+'的画面不稳':'收到'+who+'的画面不稳';
+            }
+        }
+    }
+    if($('connectionLabel').textContent!==summary)$('connectionLabel').textContent=summary;
     meter.dataset.level = String(level);
-    meter.title = [title, description, '点击查看详情'].filter(Boolean).join(' · ');
-    meter.setAttribute('aria-label', ['网络详情', title, level ? level + '/4 格' : '', description].filter(Boolean).join('，'));
+    meter.title = [summary!==route?summary:'', title, description, '点击查看详情'].filter(Boolean).join(' · ');
+    meter.setAttribute('aria-label', ['网络详情', summary!==route?summary:'', title, level ? level + '/4 格' : '', description].filter(Boolean).join('，'));
     panel.dataset.network = tone;
     panel.classList.toggle('connected', connected.length > 0);
 }
@@ -627,10 +656,16 @@ for(const button of document.querySelectorAll('[data-type]'))button.onclick=()=>
 $('startShare').onclick=()=>run(async()=>{if(!selectedSource)return;const source=selectedSource;soundEnabled=$('shareAudioDefault').checked;settings.shareAudioDefault=soundEnabled;save();$('shareDialog').close();await capture(source,soundEnabled);},'screen');
 $('shareSound').onclick=()=>run(async()=>{
     if(shareHold)return;
-    const previous=soundEnabled;soundEnabled=!soundEnabled;
+    const previous=display?soundEnabled:settings.shareAudioDefault;soundEnabled=!previous;
     try{
         if(display){const track=display.getAudioTracks()[0];if(track)track.enabled=soundEnabled;else if(soundEnabled&&currentSource)await capture(currentSource,true);}
-        else{settings.shareAudioDefault=soundEnabled;$('shareAudioDefault').checked=soundEnabled;save();toast(soundEnabled?'下次共享将带声音':'共享声音已静音');}
+        else{
+            settings.shareAudioDefault=soundEnabled;
+            $('shareAudioDefault').checked=soundEnabled;
+            save();
+            // Only the floating player omits the persistent sound label.
+            if(miniPeer!==null)toast(soundEnabled?'下次共享将带声音':'下次共享将不带声音');
+        }
     }catch(error){soundEnabled=previous;syncControls();throw error;}
     syncControls();publish();
 });
@@ -758,18 +793,39 @@ function peerCard({id,name}){
     const video=document.createElement('video');video.autoplay=true;video.muted=true;video.playsInline=true;
     const placeholder=document.createElement('div');placeholder.className='avatar-placeholder';placeholder.append(makeAvatar(name,false,id));const title=document.createElement('p');title.textContent=name;placeholder.append(title);
     const live=document.createElement('span');live.className='live-tag';live.textContent='正在共享';live.hidden=true;
-    const fullscreen=document.createElement('button');fullscreen.className='tile-action';fullscreen.title='全屏 / Esc 退出';fullscreen.setAttribute('aria-label','全屏查看对方共享');fullscreen.innerHTML=icon('fullscreen');fullscreen.onclick=()=>run(()=>toggleFullscreen(area));
-    const mini = document.createElement('button');mini.className='tile-mini';mini.textContent='小窗';mini.setAttribute('aria-label','小窗查看 '+name);mini.onclick=()=>run(()=>enterMini(id));
+    const fullscreen=document.createElement('button');
+    fullscreen.className='tile-action';
+    fullscreen.innerHTML=icon('fullscreen');
+    fullscreen.onclick=()=>run(()=>toggleFullscreen(area));
+    const mini = document.createElement('button');
+    mini.className='tile-mini';
+    mini.onclick=()=>run(()=>enterMini(id));
     const watch = document.createElement('button');
     watch.type = 'button';
     watch.className = 'watch-toggle';
     watch.hidden = true;
     watch.onclick = () => run(() => toggleWatching(id));
-    area.append(video,placeholder,live,fullscreen,mini,watch);
+    const tools=document.createElement('div');
+    tools.className='view-tools';
+    tools.setAttribute('role','group');
+    fullscreen.dataset.action='全屏 / Esc 退出';
+    mini.dataset.action='小窗观看';
+    mini.innerHTML=icon('mini');
+    watch.dataset.action='退出观看';
+    tools.append(watch,mini,fullscreen);
+    area.append(video,placeholder,live,tools);
     const caption=document.createElement('div');caption.className='media-caption';const username=document.createElement('strong');username.textContent=name;const status=document.createElement('span');status.textContent='语音已加入';caption.append(makeAvatar(name,true,id),username,status);
-    if(typeof bindFileTarget==='function'){bindFileTarget(card,id,name);const send=document.createElement('button');send.className='send-file';send.textContent='发送文件';send.onclick=()=>pickPeerFiles(id);caption.append(send);}
+    if(typeof bindFileTarget==='function'){
+        bindFileTarget(card,id,name);
+        const send=document.createElement('button');
+        send.className='send-file';
+        send.dataset.action='发送文件';
+        send.innerHTML=icon('sendFile');
+        send.onclick=()=>pickPeerFiles(id);
+        tools.prepend(send);
+    }
     const controls=document.createElement('div');controls.className='tile-mixer';controls.append(volumeControl('语音音量',id,'voice'),volumeControl('共享声音',id,'sound'));
-    card.append(area,caption,controls);$('screens').append(card);const item={card,area,video,placeholder,live,status,watch,username,placeholderName:title,stream:null,watchPaused:false};cards.set(id,item);
+    card.append(area,caption,controls);$('screens').append(card);const item={card,area,tools,video,placeholder,live,status,watch,username,placeholderName:title,stream:null,watchPaused:false};cards.set(id,item);
     const focus=document.createElement('button');
     focus.className='focus-tile';
     focus.title='设为主画面';
@@ -823,9 +879,9 @@ function renderWatch(id, item) {
     item.card.classList.toggle('watch-paused', paused);
     item.watch.hidden = !sharing;
     const label = paused ? '观看共享' : '退出观看';
-    if (item.watch.title !== label) {
-        item.watch.title = label;
-        item.watch.setAttribute('aria-label', label);
+    if (item.watch.dataset.action !== label || !item.watch.firstChild) {
+        item.watch.dataset.action = label;
+        labelViewTools(item,item.username.textContent);
         item.watch.innerHTML = icon(paused ? 'play' : 'screenOff');
         if (paused) item.watch.append(label);
     }
