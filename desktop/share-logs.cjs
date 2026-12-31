@@ -1,13 +1,14 @@
 'use strict';
 
 const fs = require('node:fs/promises');
+const {clean:cleanLan} = require('../public/network-health.js');
 const path = require('node:path');
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const CONNECTION_STATES = ['new', 'connecting', 'checking', 'connected', 'completed', 'disconnected', 'failed', 'closed', 'recovering', 'route-probe'];
 const SIGNAL_STATES = ['connected', 'disconnected', 'error'];
 const END_REASONS = ['stopped', 'empty-room', 'source-ended', 'source-changed', 'peer-left', 'room-left', 'navigation', 'renderer-exit', 'window-closed', 'app-quit'];
-const METRICS = ['width', 'height', 'fps', 'bitrate', 'encoderTargetBps', 'loss', 'remoteLoss', 'jitterMs', 'captureFps', 'captureWidth', 'captureHeight', 'encodeMs', 'decodeMs', 'jitterBufferMs', 'freezeCount', 'freezeMs', 'droppedFrames', 'concealedSamples', 'intervalPackets'];
+const METRICS = ['width', 'height', 'fps', 'bitrate', 'encoderTargetBps', 'loss', 'remoteLoss', 'jitterMs', 'captureFps', 'captureWidth', 'captureHeight', 'encodeMs', 'decodeMs', 'jitterBufferMs', 'freezeCount', 'freezeMs', 'droppedFrames', 'concealedSamples', 'concealedPct', 'intervalPackets'];
 
 function numbers(source, keys) {
     const result = {};
@@ -59,6 +60,7 @@ function peer(source) {
     if (!source || !bounded(source.peer, 1, 1_000_000)) return null;
     return {
         peer: source.peer,
+        localLan:cleanLan(source.localLan), remoteLan:cleanLan(source.remoteLan),
         state: oneOf(source.state, CONNECTION_STATES),
         iceState: oneOf(source.iceState, CONNECTION_STATES),
         path: oneOf(source.path, ['等待连接', 'P2P 直连', 'TURN 中继']),

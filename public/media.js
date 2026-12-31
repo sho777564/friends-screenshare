@@ -294,6 +294,8 @@
             const intervalLost = old ? Math.max(0, lost - old.lost) : lost;
             const total = intervalPackets + intervalLost;
             const emitted = counterDelta(r.jitterBufferEmittedCount, old?.jitterBufferEmittedCount);
+            const concealedSamples = counterDelta(r.concealedSamples, old?.concealedSamples);
+            const audioSamples = counterDelta(r.totalSamplesReceived, old?.totalSamplesReceived);
             const freezeSeconds = counterDelta(r.totalFreezesDuration, old?.totalFreezesDuration);
             const feedback = outgoing && r.remoteId ? reports.get(r.remoteId) : null;
             media.push({ kind, direction: outgoing ? 'send' : 'receive', width: r.frameWidth, height: r.frameHeight,
@@ -312,7 +314,9 @@
                 freezeCount: counterDelta(r.freezeCount, old?.freezeCount),
                 freezeMs: freezeSeconds === null ? null : freezeSeconds * 1000,
                 droppedFrames: counterDelta(r.framesDropped, old?.framesDropped),
-                concealedSamples: counterDelta(r.concealedSamples, old?.concealedSamples),
+                concealedSamples,
+                concealedPct: kind === 'voice' && !outgoing && audioSamples > 0 && concealedSamples !== null
+                    ? Math.min(100, 100 * concealedSamples / audioSamples) : undefined,
             });
             now.set(r.id, { ...r, bytes, frames, lost, packets, feedbackTimestamp: feedback?.timestamp });
         }
@@ -489,6 +493,7 @@
             this.emit('track', { id:peer.id, name:peer.name, kind:'voice', stream, revision });
         }
         setCodecs(p) {
+            voiceModule?.preferRed?.(p.tx.voice);
             const caps = RTCRtpReceiver.getCapabilities?.('video');
             if (caps && p.tx.screen?.setCodecPreferences) {
                 // H.264 is commonly hardware-accelerated on Windows; retain all
@@ -693,7 +698,11 @@
                 if (!outgoing?.width || !outgoing.height) continue;
                 const soundRate = sent.find(m => m.kind === 'sound')?.bitrate ?? SOUND_BITRATE;
                 // The original voice sender stays active during alternate-route monitoring.
-                const audioReserve = (this.tracks.voice?.enabled ? VOICE_BITRATE : 0)
+                // RED can roughly double the Opus payload. Account for measured bytes
+                // without charging peers using ordinary Opus for a second copy.
+                const voiceRate = sample.primaryVoiceBps ?? sent.find(m => m.kind === 'voice')?.bitrate;
+                const voiceReserve = Number.isFinite(voiceRate) ? Math.min(144_000, Math.max(VOICE_BITRATE, voiceRate)) : VOICE_BITRATE;
+                const audioReserve = (this.tracks.voice?.enabled ? voiceReserve : 0)
                     + (this.tracks.sound?.enabled ? Math.min(SOUND_BITRATE, Math.max(128_000, soundRate * 1.15)) : 0);
                 const feedback = now - p.delivered?.at < 5500 && p.delivered !== p.lastDelivery ? p.delivered : null;
                 const remoteLoss = Math.max(feedback?.loss ?? 0, ...sent.map(m =>
@@ -749,6 +758,7 @@
                     type: 'hello', version: '2.5.0', identity: this.uuid, // Compatibility level.
                     productVersion: this.productVersion, chatSession: this.chatSession, chatAck: 1,
                     screenFeedback: 1, participants: MAX_PARTICIPANTS, control: 2, chatImage: 1, friendRequests: 1,
+                    lanSummary: this.networkHealth?.probe ? 1 : 0,
                     voiceRoute: this.voiceRoutes ? 1 : 0, voiceRouteSignal: this.voiceRoutes ? 2 : 0,
                 }));
                 this.emit('dataready', { id: p.id });
@@ -766,12 +776,15 @@
                     p.controlProtocol = data.control;
                     p.chatImage = data.chatImage === 1;
                     p.friendRequests = data.friendRequests === 1;
+                    p.lanCapable = data.lanSummary === 1;
                     p.voiceRouteCapable = data.voiceRoute === 1;
                     p.voiceRouteSignal ||= data.voiceRouteSignal === 2;
                     // Older clients provide their room identity only over the data channel.
                     p.identity ||= stableIdentity(data.identity);
                     if (p.identity && !this.keepLatestPeer(p)) return;
                     this.emit('compatibility', { id: p.id, version: data.version, control: data.control });
+                } else if (data.type === 'lan-summary') {
+                    this.networkHealth?.receive(p, data.summary);
                 } else if (data.type === 'screen-feedback' && Number.isFinite(data.fps) && data.fps >= 0 && data.fps <= 240
                     && Number.isFinite(data.height) && data.height > 0 && data.height <= 16384) {
                     if (!this.tracks.screen || p.remoteVideoEnabled === false) return;
@@ -1063,6 +1076,7 @@
                             const to = voiceReports.get(route.pair.remoteCandidateId);
                             sample.voiceRoute = { path:from?.candidateType === 'relay' || to?.candidateType === 'relay' ? 'TURN 中继' : 'P2P 直连',
                                 rttMs:routeRtt };
+                            sample.primaryVoiceBps = media.find(m => m.kind === 'voice' && m.direction === 'send')?.bitrate;
                             sample.media = [...media.filter(row => row.kind !== 'voice'), ...route.media];
                         }
                     }

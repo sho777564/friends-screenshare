@@ -4,6 +4,7 @@ const call=new FriendsMedia.Conference({identity:FriendsPeerAudio.identity(local
 const cards=new Map(), peerState=new Map();
 const peerVolumes = new FriendsPeerAudio.Preferences(localStorage, () => toast('音量记忆保存失败，请检查可用空间。'));
 const volumeWidgets = new Map();
+call.networkHealth = new FriendsNetworkHealth.Monitor(call,native?.networkProbe);
 let miniPeer = null;
 const initial={micGain:150,master:100,noiseMode:'auto',aec:true,autoGain:false,inputMode:'voice',shareAudioDefault:true,quality:'1920,1080,60,12',bitrate:12,mode:'balanced',codec:'auto',adaptive:true,input:'',output:''};
 const preferences=FriendsPreferences.load(localStorage,initial);
@@ -351,7 +352,7 @@ call.addEventListener('signal',({detail})=>{
 for (const event of ['peer', 'connection', 'peer-detached']) call.addEventListener(event, renderNetworkStatus);
 call.addEventListener('error',e=>reportError('peer',e.detail.error||e.detail.message,e.detail.message,{attempt:roomAttempt}));
 call.addEventListener('warning',e=>reportError('peer',e.detail.message,e.detail.message,{attempt:roomAttempt}));
-call.addEventListener('left',()=>{diagnostic('room','left',null,{attempt:roomAttempt});joined=false;recentStats=[];$('join').disabled=false;renderNetworkStatus();$('welcomeTitle').textContent='准备加入房间';mediaCleanup=releaseMedia();mediaCleanup.catch(error=>reportError('room',error));syncControls();});
+call.addEventListener('left',()=>{diagnostic('room','left',null,{attempt:roomAttempt});joined=false;call.networkHealth.stop();recentStats=[];$('join').disabled=false;renderNetworkStatus();$('welcomeTitle').textContent='准备加入房间';mediaCleanup=releaseMedia();mediaCleanup.catch(error=>reportError('room',error));syncControls();});
 let deviceScan=0;
 let missingInput=false;
 function showInputNotice(missing,disconnected=false){
@@ -1103,13 +1104,14 @@ function recordVoiceQuality(peers) {
             path: peer.voiceRoute?.path ?? peer.path, rttMs: peer.voiceRoute?.rttMs ?? peer.rttMs, jitterMs: incoming?.jitterMs,
             jitterBufferMs: incoming?.jitterBufferMs, receiveLossPct: incoming?.loss,
             concealedSamples: incoming?.concealedSamples,
+            concealedPct: incoming?.concealedPct,
             sendLossPct: outgoing?.remoteLossFresh ? outgoing.remoteLoss : undefined,
         };
         const impaired = voice.rttMs >= 200 || voice.jitterBufferMs >= 150 ||
             voice.receiveLossPct >= 3 || voice.sendLossPct >= 3;
         if (now - (lastVoiceSample.get(peer.id) ?? 0) < (impaired ? 4000 : 15000)) continue;
         lastVoiceSample.set(peer.id, now);
-        diagnostic('peer','quality',null,{attempt:roomAttempt,voice});
+        diagnostic('peer','quality',null,{attempt:roomAttempt,voice,localLan:peer.localLan,remoteLan:peer.remoteLan});
     }
 }
 setInterval(async()=>{
@@ -1135,6 +1137,7 @@ setInterval(async()=>{
             }
             void call.checkScreenRoute(peer, sample, Date.now(), watching).catch(error => diagnostic('peer', 'error', error, { attempt: roomAttempt }));
         }
+        call.networkHealth.sample(joined ? peers : []);
         recordVoiceQuality(peers);
         await call.adaptVideo(peers);
         if (call.socket !== socket) return;
@@ -1167,6 +1170,20 @@ function renderStatsDetails(peers) {
         const participant = displayPeerName(peer.id, peer.name);
         const live = call.peers.get(peer.id);
         const item = cards.get(peer.id);
+        if (peer.state === 'connected' && (native?.networkProbe || peer.remoteLan)) {
+            const group = document.createElement('div');
+            group.className = 'lan-health';
+            const add = (label, text) => {
+                const row=document.createElement('div'), key=document.createElement('span');
+                key.textContent=label;
+                row.append(key,document.createTextNode(text));
+                group.append(row);
+            };
+            add('本机',FriendsNetworkHealth.describe(peer.localLan, native?.networkProbe?'检测中…':'当前平台不支持'));
+            add('对方',FriendsNetworkHealth.describe(peer.remoteLan, live?.lanCapable?'等待检测数据…':'客户端未提供检测数据'));
+            if (peer.lanWarning) add('提示',peer.lanWarning);
+            box.append(group);
+        }
         for (const m of peer.media) {
             if (!['voice','screen','sound'].includes(m.kind)) continue;
             const sharing = m.direction === 'receive' ? peerState.get(peer.id)?.screen : !!display;
@@ -1193,6 +1210,7 @@ function renderStatsDetails(peers) {
             const frameText = m.kind === 'screen' && Number.isFinite(fps) ?
                 ' · 实收 '+(height ? fmt(height)+'p / ' : '')+fmt(fps,1)+' fps' : '';
             line(direction+' · '+status+frameText+(Number.isFinite(loss) ? ' · 丢包 '+fmt(loss,1)+'%' : '')
+                +(incoming && m.kind==='voice' && Number.isFinite(m.concealedPct)?' · 需补音 '+fmt(m.concealedPct,1)+'%':'')
                 +(freeze>=100?' · 冻结 '+fmt(freeze)+' ms':''));
         }
         if (live?.routeReview) line('线路恢复 · 正在比较前后约 20 秒的画面');
@@ -1254,13 +1272,16 @@ function renderStatsDetails(peers) {
         : stalled ? '对方收到的画面出现卡顿或丢包。请以对方实收帧率为准。'
         : peers.some(p=>p.path==='TURN 中继') ? '当前媒体经过中继，其路径和带宽可能限制画质。'
         : '静止画面低帧率可能正常，请在游戏或视频运动时查看实际帧率。';
-    $('advice').textContent=allocation+hint;
+    const voiceOnly = peers.length && !display && !peers.some(p=>peerState.get(p.id)?.screen);
+    $('advice').textContent=voiceOnly && native?.networkProbe
+        ? '超时次数按最近 15 次检测统计。路由器可能限制回应，检测结果仅供定位参考。'
+        : allocation+hint;
 }
 if(native)native.info().then(info=>{desktopInfo=info;call.productVersion=info.version;showMaximized(info.maximized);if(info.localPreview)document.title='同屏 · 功能预览';$('nativeBadge').textContent=info.localPreview?'功能预览':'Windows 桌面版 · '+info.version;$('aboutVersion').textContent=info.version+' · Windows';$('engineInfo').textContent='Electron '+info.electron+' · Chromium '+info.chrome+' · Windows '+info.windows;});
 else{$('nativeBadge').textContent='网页预览 · 防回音共享请用桌面版';$('engineInfo').textContent='当前为浏览器预览。完整的系统声音排除需要桌面版。';}
 $('copyVideoDiagnostic').onclick=()=>run(async()=>{
     const captureSettings=display?.getVideoTracks()[0]?.getSettings();
-    const report={version:desktopInfo?.version||'2.6.7',quality:quality(),capture:captureSettings?{width:captureSettings.width,height:captureSettings.height,requestedFps:captureSettings.frameRate,surface:captureSettings.displaySurface}:null,peers:recentStats.map(p=>({path:p.path,protocol:p.protocol,rttMs:p.rttMs,availableMbps:p.availableMbps,videoCeilingMbps:p.videoCeilingMbps,videoTargetWidth:p.videoTargetWidth,videoTargetHeight:p.videoTargetHeight,videoTargetFps:p.videoTargetFps,audioReserveKbps:p.audioReserveKbps,videoBudgetReason:p.videoBudgetReason,videoViewers:p.videoViewers,deliveredFps:p.deliveredFps,deliveredHeight:p.deliveredHeight,deliveredLoss:p.deliveredLoss,deliveredFreezeMs:p.deliveredFreezeMs,media:p.media})),engine:desktopInfo?{electron:desktopInfo.electron,chrome:desktopInfo.chrome,gpu:desktopInfo.gpu}:null};
+    const report={version:desktopInfo?.version||'2.6.7',quality:quality(),capture:captureSettings?{width:captureSettings.width,height:captureSettings.height,requestedFps:captureSettings.frameRate,surface:captureSettings.displaySurface}:null,peers:recentStats.map(p=>({localLan:p.localLan,remoteLan:p.remoteLan,path:p.path,protocol:p.protocol,rttMs:p.rttMs,availableMbps:p.availableMbps,videoCeilingMbps:p.videoCeilingMbps,videoTargetWidth:p.videoTargetWidth,videoTargetHeight:p.videoTargetHeight,videoTargetFps:p.videoTargetFps,audioReserveKbps:p.audioReserveKbps,videoBudgetReason:p.videoBudgetReason,videoViewers:p.videoViewers,deliveredFps:p.deliveredFps,deliveredHeight:p.deliveredHeight,deliveredLoss:p.deliveredLoss,deliveredFreezeMs:p.deliveredFreezeMs,media:p.media})),engine:desktopInfo?{electron:desktopInfo.electron,chrome:desktopInfo.chrome,gpu:desktopInfo.gpu}:null};
     const text=JSON.stringify(report,null,2);if(native)await native.clipboard(text);else await navigator.clipboard.writeText(text);toast('视频诊断已复制（不含房间号、昵称或 IP 地址）。');
 });
 $('openShareLogs').onclick = () => run(() => native.shareLogs.open());

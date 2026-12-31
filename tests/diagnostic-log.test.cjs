@@ -48,11 +48,11 @@ test('rotates diagnostics and exports only bounded recent files', async t => {
 
 test('voice diagnostics retain only bounded anonymous transport measurements', () => {
     const row = clean({ area:'peer', event:'quality', attempt:2, voice:{
-        path:'P2P 直连', rttMs:27.345, receiveLossPct:2, concealedSamples:960,
+        path:'P2P 直连', rttMs:27.345, receiveLossPct:2, concealedSamples:960, concealedPct:1,
         sendLossPct:101, jitterBufferMs:Infinity, name:'private-contact', ip:'192.0.2.1',
     } });
     assert.deepEqual(row, { area:'peer', event:'quality', attempt:2,
-        voice:{path:'P2P 直连', rttMs:27.35, receiveLossPct:2, concealedSamples:960} });
+        voice:{path:'P2P 直连', rttMs:27.35, receiveLossPct:2, concealedSamples:960, concealedPct:1} });
     assert.equal(errorFields(new Error('对方未能进入房间')).reason, 'remote-room-failed');
     assert.equal(errorFields(new Error('对方取消了呼叫')).reason, 'cancelled');
 });

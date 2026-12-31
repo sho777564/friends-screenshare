@@ -1,12 +1,12 @@
 (function (root, factory) {
-    const api = factory();
+    const api = factory(typeof module === 'object' && module.exports ? require('./network-health.js') : root.FriendsNetworkHealth);
     if (typeof module === 'object' && module.exports) module.exports = api;
     else {
         root.FriendsDiagnostics = api;
         root.addEventListener('error', event => api.record('renderer', 'error', event.error || event.message));
         root.addEventListener('unhandledrejection', event => api.record('renderer', 'error', event.reason));
     }
-})(typeof window === 'object' ? window : globalThis, function () {
+})(typeof window === 'object' ? window : globalThis, function (network) {
     'use strict';
 
     const areas = new Set(['application', 'renderer', 'native', 'ui', 'room', 'phone', 'signal', 'peer',
@@ -46,7 +46,7 @@
     const voicePaths = new Set(['P2P 直连', 'TURN 中继']);
     const voiceMetrics = {
         rttMs: 60000, jitterMs: 60000, jitterBufferMs: 60000,
-        receiveLossPct: 100, sendLossPct: 100, concealedSamples: 4800000,
+        receiveLossPct: 100, sendLossPct: 100, concealedSamples: 4800000, concealedPct: 100,
     };
     const sources = new Set(['app.js', 'stage-ui.js', 'room-chat.js', 'preferences.js', 'phone-ui.js', 'phone.js', 'media.js', 'audio.js', 'files.js', 'file-ui.js',
         'remote.js', 'remote-ui.js', 'update-ui.js', 'share-log.js', 'main.cjs', 'updates.cjs', 'remote-ipc.cjs',
@@ -103,6 +103,10 @@
         if (Number.isInteger(record.attempt) && record.attempt > 0 && record.attempt <= 1_000_000) entry.attempt = record.attempt;
         if (Number.isInteger(record.exitCode) && Math.abs(record.exitCode) <= 0xffffffff) entry.exitCode = record.exitCode;
         if (record.area === 'peer' && record.event === 'quality' && record.voice) {
+            for (const side of ['localLan','remoteLan']) {
+                const summary = network?.clean(record[side]);
+                if (summary) entry[side] = summary;
+            }
             const voice = {};
             if (voicePaths.has(record.voice.path)) voice.path = record.voice.path;
             for (const [key, maximum] of Object.entries(voiceMetrics)) {

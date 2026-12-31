@@ -45,6 +45,24 @@
         });
     }
 
+    // Carry a previous Opus frame in the next voice packet. Keep the full
+    // fallback list for older peers, and never apply this to shared audio.
+    function preferRed(transceiver, receiver = globalThis.RTCRtpReceiver) {
+        if (typeof transceiver?.setCodecPreferences !== 'function') return false;
+        try {
+            const codecs = receiver?.getCapabilities?.('audio')?.codecs ?? [];
+            const opus = codecs.find(c => c.mimeType.toLowerCase() === 'audio/opus' && c.clockRate === 48000);
+            if (!opus) return false;
+            const red = codecs.filter(c => c.mimeType.toLowerCase() === 'audio/red'
+                && c.clockRate === opus.clockRate && c.channels === opus.channels);
+            if (!red.length) return false;
+            transceiver.setCodecPreferences([...red, ...codecs.filter(c => !red.includes(c))]);
+            return true;
+        } catch {
+            return false; // Some engines advertise RED but reject its use.
+        }
+    }
+
     class VoiceRoutes {
         constructor(call, directIceServers) {
             this.call = call;
@@ -155,6 +173,7 @@
                 if (!job) { this.status(peer, 'unchanged', { mode, reason:'no-relay' }); return; }
                 job.retryMode = retryMode;
                 job.transceiver = job.pc.addTransceiver('audio', { direction:'sendrecv' });
+                preferRed(job.transceiver);
                 this.attachProbe(peer, job, job.pc.createDataChannel('voice-route-probe', { ordered:false, maxRetransmits:0 }));
                 await job.pc.setLocalDescription(await job.pc.createOffer());
                 await gathered(job.pc);
@@ -245,6 +264,7 @@
                     await job.pc.setRemoteDescription({ type:'offer', sdp:message.sdp });
                     job.transceiver = job.pc.getTransceivers()[0];
                     job.transceiver.direction = 'sendrecv';
+                    preferRed(job.transceiver);
                     await job.pc.setLocalDescription(await job.pc.createAnswer());
                     await gathered(job.pc);
                     if (!this.current(peer, job)) return;
@@ -363,5 +383,5 @@
         }
     }
 
-    return { VoiceRoutes, improved };
+    return { VoiceRoutes, improved, preferRed };
 });

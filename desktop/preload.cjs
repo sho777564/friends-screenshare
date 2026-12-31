@@ -21,6 +21,7 @@ contextBridge.exposeInMainWorld('friendsDesktop',{
         write: entries => ipcRenderer.invoke('share-logs:write', entries),
         open: () => ipcRenderer.invoke('share-logs:open'),
     },
+    networkProbe:active=>ipcRenderer.invoke('network:sample',active===true),
     diagnostics: {
         record: record=>ipcRenderer.invoke('diagnostics:record',record),
         export: ()=>ipcRenderer.invoke('diagnostics:export'),

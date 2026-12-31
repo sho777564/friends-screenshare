@@ -318,6 +318,39 @@ test('fresh receiver loss cuts only that sender relative to its group share, ind
     assert.equal(call.encodingQuality(c).bitrate,6);
 });
 
+test('voice repair traffic is budgeted per peer on the original transport', async () => {
+    const {call, sample} = mediaFixture();
+    const rows = ['a','b','c'].map(sample);
+    for (const [index, bitrate] of [129000, 58000, 60000].entries()) {
+        rows[index].media.push({kind:'voice', direction:'send', bitrate});
+    }
+    rows[2].voiceRoute = {path:'relay'};
+    rows[2].primaryVoiceBps = 126000;
+    await call.adaptVideo(rows);
+    assert.deepEqual(rows.map(s => s.audioReserveKbps), [129,64,126]);
+    call.tracks.voice.enabled = false;
+    await call.adaptVideo(rows);
+    assert.deepEqual(rows.map(s => s.audioReserveKbps), [0,0,0]);
+});
+
+test('voice concealment uses interval samples, separately from raw packet loss', async () => {
+    const {call, peers:[p]} = mediaFixture();
+    call.peers = new Map([[p.id,p]]);
+    p.tx.voice = {mid:'0'};
+    const r = {type:'inbound-rtp', id:'mic', mid:'0', timestamp:0, packetsReceived:0, packetsLost:0,
+        bytesReceived:0, concealedSamples:2400, totalSamplesReceived:48000};
+    p.pc.getStats = async () => new Map([[r.id,r]]);
+    const read = async () => (await call.stats())[0].media[0];
+    assert.equal((await read()).concealedPct, undefined);
+    Object.assign(r, {timestamp:2000, packetsReceived:86, packetsLost:14, totalSamplesReceived:144000, concealedSamples:4320});
+    const row = await read();
+    assert.ok(Math.abs(row.loss - 14) < 1e-8);
+    assert.equal(row.concealedPct, 2);
+    assert.equal((await read()).concealedPct, undefined);
+    Object.assign(r, {totalSamplesReceived:100, concealedSamples:0});
+    assert.equal((await read()).concealedPct, undefined);
+});
+
 test('stale viewer loss and feedback from alternate voice transport do not penalize video',async()=>{
     const {call,peers:[p],sample}=mediaFixture();
     const row=sample('a');

@@ -89,6 +89,7 @@ class ShareLog {
             const entries = [];
             for (const [key, log] of this.active) {
                 const peers = stats.filter(p => key === null || p.id === key).map(p => ({
+                    localLan:p.localLan, remoteLan:p.remoteLan,
                     peer: this.alias(log, p.id), state: p.state, iceState: p.iceState,
                     path: p.path, protocol: p.protocol, relayProtocol: p.relayProtocol,
                     rttMs: p.rttMs, availableMbps: p.availableMbps,

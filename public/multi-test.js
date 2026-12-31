@@ -8,7 +8,10 @@ async function run(){const clients=[],managers=[],remotes=[],tracks=[],timers=[]
  try{
   if(publicSignal)report.scope=report.scope.replace('local signaling','PUBLIC MiroTalk signaling in a generated random test room');
   const ids=['a','b','c','d'],names=['共享方','同学乙','同学丙','围观丁'],errors=[];
-  for(let i=0;i<4;i++){const c=new FriendsMedia.Conference({name:names[i]});clients.push(c);c.addEventListener('error',e=>errors.push(e.detail.message));if(!publicSignal)c.socket={id:ids[i],connected:true,emit(type,data){const to=clients[ids.indexOf(data.peer_id)];if(type==='relaySDP')queueMicrotask(()=>to.receiveDescription({peer_id:ids[i],session_description:data.session_description}).catch(e=>errors.push(e.message)));if(type==='relayICE')queueMicrotask(()=>to.receiveIce({peer_id:ids[i],ice_candidate:data.ice_candidate}).catch(e=>errors.push(e.message)));}};}
+  for(let i=0;i<4;i++){const c=new FriendsMedia.Conference({name:names[i]});clients.push(c);
+   if (!publicSignal && i<3) c.networkHealth = new FriendsNetworkHealth.Monitor(c,async () =>
+    ({kind:'wifi',bars:i+1,count:12,missed:i,ms:5,peak:20,ssid:'not for transmission'}));
+   c.addEventListener('error',e=>errors.push(e.detail.message));if(!publicSignal)c.socket={id:ids[i],connected:true,emit(type,data){const to=clients[ids.indexOf(data.peer_id)];if(type==='relaySDP')queueMicrotask(()=>to.receiveDescription({peer_id:ids[i],session_description:data.session_description}).catch(e=>errors.push(e.message)));if(type==='relayICE')queueMicrotask(()=>to.receiveIce({peer_id:ids[i],ice_candidate:data.ice_candidate}).catch(e=>errors.push(e.message)));}};}
   ctx=new AudioContext({sinkId:{type:'none'}});await ctx.resume();
   for(let i=0;i<4;i++){
    for(const [kind,hz] of [['voice',220+i*40],['sound',660+i*60]]){const osc=ctx.createOscillator(),gain=ctx.createGain(),dest=ctx.createMediaStreamDestination();gain.gain.value=.1;osc.frequency.value=hz;osc.connect(gain).connect(dest);osc.start();tracks.push(...dest.stream.getTracks());await clients[i].setTrack(kind,dest.stream.getAudioTracks()[0],dest.stream);}
@@ -21,11 +24,27 @@ async function run(){const clients=[],managers=[],remotes=[],tracks=[],timers=[]
   check('Stable participant identities cross the real peer hello handshake', clients.every(c => [...c.peers.values()].every(p => p.identity === clients[ids.indexOf(p.id)].uuid)));
   await until(() => clients.every(c => [...c.peers.values()].every(p => p.tx.screen.sender.getParameters().encodings.every(e => e.maxBitrate === 4000000))), 'four-member sender budget');
   check('Total 12 Mbps video budget divides to 4 Mbps per remote member',clients.every(c=>[...c.peers.values()].every(p=>p.tx.screen.sender.getParameters().encodings.every(e=>e.maxBitrate===4000000))));
+  const canRed = RTCRtpReceiver.getCapabilities('audio').codecs.some(c => c.mimeType.toLowerCase() === 'audio/red');
+  const firstCodec = tx => tx.sender.getParameters().codecs[0]?.mimeType.toLowerCase();
+  if (canRed) check('Only microphone slots prefer RED across all six links', clients.every(c =>
+   [...c.peers.values()].every(p => firstCodec(p.tx.voice) === 'audio/red' && firstCodec(p.tx.sound) === 'audio/opus')));
   const guarded = clients[0];
   const guardedPeer = guarded.peers.get(ids[1]);
   if (!publicSignal) {
    const other = clients[1];
    const otherPeer = other.peers.get(ids[0]);
+   await until(()=>guardedPeer.lanCapable && otherPeer.lanCapable,'LAN capability');
+   const rows = c=>[...c.peers.keys()].map(id=>({id,state:'connected',media:[]}));
+   for (let i=0; i<2; i++) {
+    for (const client of clients.slice(0,3)) client.networkHealth.sample(rows(client));
+    await sleep(100);
+   }
+   await until(()=>guarded.networkHealth.record(guardedPeer).remote?.result?.bars===2,'peer LAN summary');
+   const samples = rows(guarded);
+   guarded.networkHealth.sample(samples);
+   const summary = i=>samples.find(s=>s.id===ids[i]).remoteLan;
+   check('LAN summaries stay separate, exclude identifiers and tolerate an older fourth peer',
+    summary(1)?.bars===2 && summary(2)?.bars===3 && !summary(3) && !('ssid' in summary(1)));
    const primary = guardedPeer.pc;
    const primaryVoice = guardedPeer.tx.voice.sender;
    const primaryStream = guardedPeer.incoming.voice;
@@ -49,6 +68,8 @@ async function run(){const clients=[],managers=[],remotes=[],tracks=[],timers=[]
    await until(() => guardedPeer.voiceRoute?.active && otherPeer.voiceRoute?.active, 'voice alternative activation');
    clearInterval(voiceFeed);
    const activeVoice = guardedPeer.voiceRoute;
+   if (canRed) check('Alternate voice also negotiates RED', firstCodec(activeVoice.transceiver) === 'audio/red'
+    && firstCodec(otherPeer.voiceRoute.transceiver) === 'audio/red');
    await until(async () => (await guarded.stats()).find(row => row.id === guardedPeer.id)?.media
     .some(row => row.kind === 'voice' && row.direction === 'receive' && row.bitrate > 0), 'alternate voice RTP');
    check('Better voice route carries actual microphone RTP while room, screen and chat stay on their existing connections',

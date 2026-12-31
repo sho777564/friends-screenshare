@@ -120,4 +120,5 @@
   color:var(--text-secondary)
 }
 .installed-release li+li {margin-top:4px}
+body:has(#statsPanel:not([hidden])) .installed-release,
 .mini-mode .installed-release {display:none}

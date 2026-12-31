@@ -1,7 +1,25 @@
 'use strict';
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { VoiceRoutes, improved } = require('../public/voice-route.js');
+const { VoiceRoutes, improved, preferRed } = require('../public/voice-route.js');
+
+test('voice prefers compatible RED without changing browser defaults or removing Opus', () => {
+    const opus = { mimeType:'audio/opus', clockRate:48000, channels:2 };
+    const red = { ...opus, mimeType:'audio/RED' };
+    const dtmf = { ...opus, mimeType:'audio/telephone-event' };
+    const codecs = Object.freeze([opus, dtmf, red]);
+    const caps = { getCapabilities:kind => kind === 'audio' ? { codecs } : null };
+    let selected;
+    assert.equal(preferRed({ setCodecPreferences(list) { selected = list; } }, caps), true);
+    assert.deepEqual(selected, [red, opus, dtmf]);
+    assert.deepEqual(codecs, [opus, dtmf, red]);
+    assert.equal(preferRed({ setCodecPreferences() { throw Error('unsupported'); } }, caps), false);
+    for (const list of [[opus], [red], [opus, { ...red, channels:1 }], [opus, { ...red, clockRate:8000 }]]) {
+        let touched = false;
+        assert.equal(preferRed({ setCodecPreferences() { touched = true; } }, { getCapabilities:() => ({ codecs:list }) }), false);
+        assert.equal(touched, false);
+    }
+});
 
 const baseline = { loss:15, rtt:49 };
 const sample = (loss, rttMs = 49) => ({ state:'connected', rttMs, media:[

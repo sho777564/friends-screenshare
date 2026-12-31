@@ -66,6 +66,10 @@ app.whenReady().then(async()=>{
             if(status.state==='installing')void recordDiagnostic({area:'update',event:'start',phase:'install'});
             if(mainWindow&&!mainWindow.isDestroyed())mainWindow.webContents.send('desktop:update',status);
         }});
+    const networkProbe = require('./network-probe.cjs').createProbe();
+    ipcMain.handle('network:sample',guarded((event,active)=>networkProbe.read(active===true)));
+    app.on('will-quit',networkProbe.stop);
+    powerMonitor.on('suspend',networkProbe.stop);
     ipcMain.handle('diagnostics:record',guarded((event,record)=>recordDiagnostic(record)));
     ipcMain.handle('diagnostics:export',guarded(async()=>{
         const date=new Date().toISOString().replace(/[:.]/g,'-');
