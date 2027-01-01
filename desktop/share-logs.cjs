@@ -8,7 +8,7 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{1
 const CONNECTION_STATES = ['new', 'connecting', 'checking', 'connected', 'completed', 'disconnected', 'failed', 'closed', 'recovering', 'route-probe'];
 const SIGNAL_STATES = ['connected', 'disconnected', 'error'];
 const END_REASONS = ['stopped', 'empty-room', 'source-ended', 'source-changed', 'peer-left', 'room-left', 'navigation', 'renderer-exit', 'window-closed', 'app-quit'];
-const METRICS = ['width', 'height', 'fps', 'bitrate', 'encoderTargetBps', 'loss', 'remoteLoss', 'jitterMs', 'captureFps', 'captureWidth', 'captureHeight', 'encodeMs', 'decodeMs', 'jitterBufferMs', 'freezeCount', 'freezeMs', 'droppedFrames', 'concealedSamples', 'concealedPct', 'intervalPackets'];
+const METRICS = ['width', 'height', 'fps', 'bitrate', 'encoderTargetBps', 'loss', 'remoteLoss', 'jitterMs', 'captureFps', 'captureWidth', 'captureHeight', 'encodeMs', 'decodeMs', 'jitterBufferMs', 'freezeCount', 'freezeMs', 'droppedFrames', 'concealedSamples', 'concealedPct', 'intervalPackets', 'nack', 'retransmitted', 'fecReceived'];
 
 function numbers(source, keys) {
     const result = {};
@@ -66,7 +66,8 @@ function peer(source) {
         path: oneOf(source.path, ['等待连接', 'P2P 直连', 'TURN 中继']),
         protocol: oneOf(source.protocol, ['udp', 'tcp']),
         relayProtocol: oneOf(source.relayProtocol, ['udp', 'tcp', 'tls']),
-        ...numbers(source, ['rttMs', 'availableMbps', 'videoCeilingMbps', 'videoTargetWidth', 'videoTargetHeight', 'videoTargetFps', 'audioReserveKbps']),
+        ...numbers(source, ['rttMs', 'availableMbps', 'videoCeilingMbps', 'videoTargetWidth', 'videoTargetHeight', 'videoTargetFps', 'audioReserveKbps', 'soundLimitKbps', 'playoutTargetMs']),
+        repairRequested:typeof source.repairRequested==='boolean' ? source.repairRequested : undefined,
         videoViewers: bounded(source.videoViewers, 0, 3),
         ...numbers(source, ['deliveredFps', 'deliveredHeight', 'deliveredLoss', 'deliveredFreezeMs']),
         videoBudgetReason: oneOf(source.videoBudgetReason, ['starting', 'stable', 'delay', 'loss', 'bandwidth', 'recovering', 'probing', 'paused', 'shared', 'manual']),

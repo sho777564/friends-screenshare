@@ -433,13 +433,13 @@
           <label>
             视频编码
             <select id="codec">
-              <option value="auto">自动 · 优先 H.264</option>
+              <option value="auto">自动 · 优先 H.264，丢包时可切换 VP8</option>
               <option value="H264">H.264</option>
               <option value="VP8">VP8</option>
               <option value="VP9">VP9</option>
             </select>
           </label>
-          <p class="hint">视频上限由正在观看的成员共享。暂停观看会释放额度，语音和共享声音另计。</p>
+          <p class="hint">视频上限由观看者共享。自动调节时，弱网下会暂时降低对应成员的共享音质，网络恢复后自动调回。</p>
         </section>
         <section data-settings="shortcuts" hidden>
           <h2>快捷键</h2>
@@ -584,7 +584,7 @@
       <img id="chatImageFull" alt="">
     </dialog>
     <script src="socket.io.min.js"></script>
-    <script src="network-health.js"></script><script src="voice-route.js"></script><script src="media.js"></script>
+    <script src="network-health.js"></script><script src="voice-route.js"></script><script src="share-protection.js"></script><script src="media.js"></script>
     <script src="audio.js"></script>
     <script src="ui.js"></script>
     <script src="rooms.js"></script>

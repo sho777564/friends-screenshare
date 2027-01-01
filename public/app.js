@@ -868,6 +868,7 @@ function syncVideoRequest(id, item) {
         item.logReason = reason;
     }
     const peer = call.peers.get(id);
+    if (peer && (!enabled || !peerState.get(id)?.screen)) call.resetPlayback(id);
     if (peer && !enabled) { call.finishRouteReview(peer); peer.routeSamples = []; }
     if (item.requestedVideo === enabled) return;
     if (call.requestPeerVideo(id, enabled, reason)) item.requestedVideo = enabled;
@@ -1127,6 +1128,8 @@ setInterval(async()=>{
             const card = cards.get(sample.id);
             if (!peer) continue;
             const watching = !!(card && peerState.get(sample.id)?.screen && canWatchVideo(card));
+            const interactive = remoteSession.control?.peer === sample.id || remoteSession.requested?.peer === sample.id;
+            call.updatePlayback(peer, sample, watching, interactive, Date.now(), peerState.get(sample.id)?.sound !== false);
             const video = watching && sample.media.find(m => m.kind === 'screen' && m.direction === 'receive');
             if (peer.screenFeedback && video?.bitrate > 0 && Number.isFinite(video.fps)) {
                 call.sendPeerData(peer.id, {
@@ -1227,6 +1230,16 @@ function renderStatsDetails(peers) {
                 +(peer.videoTargetFps?' · 视频目标 '+peer.videoTargetWidth+'×'+peer.videoTargetHeight+' / '+peer.videoTargetFps+' 帧 · 视频上限 '+fmt(peer.videoCeilingMbps,2)+' Mbps':'')
                 +(reason?' · '+reason:''));
         }
+        if (peer.playoutTargetMs) {
+            const buffer = peer.media.find(m => m.kind==='screen' && m.direction==='receive')?.jitterBufferMs;
+            line('观看缓冲 · 目标 '+peer.playoutTargetMs+' ms'+(Number.isFinite(buffer) ? ' · 实际 '+fmt(buffer)+' ms' : ''));
+        }
+        if (peer.soundLimitKbps && peer.soundLimitKbps < 256) line('共享声音 · 弱网限至 '+peer.soundLimitKbps+' kbps');
+        const sent = peer.media.find(m=>m.kind==='screen' && m.direction==='send');
+        if (sent && display && !shareHold && live?.remoteVideoEnabled !== false) {
+            if (peer.repairRequested && sent.codec === 'video/VP8') line('视频保护 · VP8 纠错模式');
+            if (sent.retransmitted > 0) line('画面重传 · 本次采样 '+fmt(sent.retransmitted)+' 包');
+        }
         const voiceStatus = live?.voiceRouteStatus;
         if (voiceStatus && ['checking','active','unchanged','returned','direct-restored'].includes(voiceStatus.phase)) {
             const line = document.createElement('div');
@@ -1281,7 +1294,7 @@ if(native)native.info().then(info=>{desktopInfo=info;call.productVersion=info.ve
 else{$('nativeBadge').textContent='网页预览 · 防回音共享请用桌面版';$('engineInfo').textContent='当前为浏览器预览。完整的系统声音排除需要桌面版。';}
 $('copyVideoDiagnostic').onclick=()=>run(async()=>{
     const captureSettings=display?.getVideoTracks()[0]?.getSettings();
-    const report={version:desktopInfo?.version||'2.6.7',quality:quality(),capture:captureSettings?{width:captureSettings.width,height:captureSettings.height,requestedFps:captureSettings.frameRate,surface:captureSettings.displaySurface}:null,peers:recentStats.map(p=>({localLan:p.localLan,remoteLan:p.remoteLan,path:p.path,protocol:p.protocol,rttMs:p.rttMs,availableMbps:p.availableMbps,videoCeilingMbps:p.videoCeilingMbps,videoTargetWidth:p.videoTargetWidth,videoTargetHeight:p.videoTargetHeight,videoTargetFps:p.videoTargetFps,audioReserveKbps:p.audioReserveKbps,videoBudgetReason:p.videoBudgetReason,videoViewers:p.videoViewers,deliveredFps:p.deliveredFps,deliveredHeight:p.deliveredHeight,deliveredLoss:p.deliveredLoss,deliveredFreezeMs:p.deliveredFreezeMs,media:p.media})),engine:desktopInfo?{electron:desktopInfo.electron,chrome:desktopInfo.chrome,gpu:desktopInfo.gpu}:null};
+    const report={version:desktopInfo?.version||'2.6.7',quality:quality(),capture:captureSettings?{width:captureSettings.width,height:captureSettings.height,requestedFps:captureSettings.frameRate,surface:captureSettings.displaySurface}:null,peers:recentStats.map(p=>({localLan:p.localLan,remoteLan:p.remoteLan,path:p.path,protocol:p.protocol,rttMs:p.rttMs,availableMbps:p.availableMbps,videoCeilingMbps:p.videoCeilingMbps,videoTargetWidth:p.videoTargetWidth,videoTargetHeight:p.videoTargetHeight,videoTargetFps:p.videoTargetFps,audioReserveKbps:p.audioReserveKbps,soundLimitKbps:p.soundLimitKbps,playoutTargetMs:p.playoutTargetMs,repairRequested:p.repairRequested,videoBudgetReason:p.videoBudgetReason,videoViewers:p.videoViewers,deliveredFps:p.deliveredFps,deliveredHeight:p.deliveredHeight,deliveredLoss:p.deliveredLoss,deliveredFreezeMs:p.deliveredFreezeMs,media:p.media})),engine:desktopInfo?{electron:desktopInfo.electron,chrome:desktopInfo.chrome,gpu:desktopInfo.gpu}:null};
     const text=JSON.stringify(report,null,2);if(native)await native.clipboard(text);else await navigator.clipboard.writeText(text);toast('视频诊断已复制（不含房间号、昵称或 IP 地址）。');
 });
 $('openShareLogs').onclick = () => run(() => native.shareLogs.open());

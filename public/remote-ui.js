@@ -38,6 +38,7 @@ function renderRemote(){const r=remoteSession;$('remotePanel').hidden=!r.request
         t.stop.hidden=$('remoteEnd').hidden;
         t.stop.textContent=$('remoteEnd').textContent;
         const active=r.control?.peer===id;
+        if (active || r.requested?.peer===id) call.resetPlayback(id);
         const supported=call.peers.get(id)?.controlProtocol===2;
         t.area.classList.toggle('controlling',active);
         t.request.disabled=!supported||!!r.hosts.size||!!r.control||!!r.requested||!!r.requests.size||!!r.authorizing;

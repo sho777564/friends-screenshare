@@ -118,14 +118,63 @@ async function run(){const clients=[],managers=[],remotes=[],tracks=[],timers=[]
   await guarded.adaptVideo([tightLink]);
   const probing = guardedPeer.tx.screen.sender.getParameters().encodings[0];
   check('A healthy narrow connection can probe without changing video size or frame target',
-   probing.maxBitrate === 276000 && probing.scaleResolutionDownBy === constrained.scaleResolutionDownBy &&
+   probing.maxBitrate === 340000 && tightLink.audioReserveKbps === 128 && probing.scaleResolutionDownBy === constrained.scaleResolutionDownBy &&
    probing.maxFramerate === constrained.maxFramerate && tightLink.videoBudgetReason === 'probing');
   tightLink.media[0].remoteLossFresh = true;
   tightLink.media[0].remoteLoss = 8;
   await guarded.adaptVideo([tightLink]);
+  const reduced = guardedPeer.tx.screen.sender.getParameters().encodings[0].maxBitrate;
   check('Fresh loss cancels the probe immediately',
-   guardedPeer.tx.screen.sender.getParameters().encodings[0].maxBitrate <= 151200 && tightLink.videoBudgetReason === 'loss');
+   reduced === guardedPeer.videoBudget.bps &&
+   guardedPeer.videoBudget.bps < probing.maxBitrate && guardedPeer.videoBudget.probeBps === 0 &&
+   tightLink.videoBudgetReason === 'loss', {cap:reduced,budget:guardedPeer.videoBudget.bps,probe:guardedPeer.videoBudget.probeBps});
   for (const peer of guarded.peers.values()) { peer.videoBudget = new FriendsMedia.VideoBudget(); await guarded.applySenderQuality(peer); }
+  if (!publicSignal) {
+   const viewer = clients[1], watching = viewer.peers.get(ids[0]);
+   const videoRow = {kind:'screen',direction:'receive',loss:7,lossMeasured:true,bitrate:800000,intervalPackets:120};
+   const incoming = {state:'connected',media:[videoRow]};
+   viewer.updatePlayback(watching,incoming,true,false,1000);
+   viewer.updatePlayback(watching,incoming,true,false,3000);
+   check('Only received video and shared audio acquire a 200 ms target',
+    watching.tx.screen.receiver.jitterBufferTarget===200 && watching.tx.sound.receiver.jitterBufferTarget===200 &&
+    watching.tx.voice.receiver.jitterBufferTarget===null &&
+    clients[2].peers.get(ids[0]).tx.screen.receiver.jitterBufferTarget===null);
+   viewer.updatePlayback(watching,incoming,true,true,3100);
+   check('Interactive control clears both playout requests immediately',
+    watching.tx.screen.receiver.jitterBufferTarget===null && watching.tx.sound.receiver.jitterBufferTarget===null);
+
+   const sample = (mbps,loss) => ({id:ids[1],protocol:'udp',rttMs:80,availableMbps:mbps,media:[
+     {kind:'screen',direction:'send',width:640,height:360,bitrate:700000,remoteLossFresh:true,remoteLoss:loss},
+     {kind:'sound',direction:'send',bitrate:250000}]});
+   for(let i=0;i<2;i++)await guarded.adaptVideo([sample(.4,0)]);
+   const cap = (p,kind)=>p.tx[kind].sender.getParameters().encodings[0].maxBitrate;
+   check('Only the affected music encoding falls to 64 kbps, without touching voice',
+    cap(guardedPeer,'sound')===64000 && cap(guardedPeer,'voice')===64000 && cap(guarded.peers.get(ids[2]),'sound')===256000);
+   for(let i=0;i<3;i++)await guarded.adaptVideo([sample(6,0)]);
+   check('Recovered shared audio returns to 256 kbps',cap(guardedPeer,'sound')===256000);
+
+   const codecs = guardedPeer.tx.screen.sender.getParameters().codecs.map(c=>c.mimeType);
+   if (['video/VP8','video/H264','video/ulpfec','video/red','video/rtx'].every(v=>codecs.includes(v))) {
+    const decoding = async type => {
+     const stats=await inbound.getStats();
+     return [...stats.values()].some(r=>r.type==='inbound-rtp' && r.kind==='video' &&
+        stats.get(r.codecId)?.mimeType===type && r.framesDecoded>0);
+    };
+    guardedPeer.videoBudget=new FriendsMedia.VideoBudget();
+    for(let i=0;i<3;i++)await guarded.adaptVideo([sample(6,6)]);
+    await until(()=>decoding('video/VP8'),'VP8 protection');
+    check('The receiver actually decodes VP8 on the impaired path only',
+      guardedPeer.sendPolicy.override && !guarded.peers.get(ids[2]).sendPolicy?.override);
+    for(let i=0;i<15;i++)await guarded.adaptVideo([sample(6,0)]);
+    await until(()=>decoding('video/H264'),'return to H.264');
+    check('Clean delivery restores H.264 over the same peer connection',inbound===watching.pc && !guardedPeer.sendPolicy.protect);
+   }
+   for(const peer of guarded.peers.values()){
+    peer.videoBudget=new FriendsMedia.VideoBudget();
+    peer.sendPolicy?.reset();
+    await guarded.applySenderQuality(peer);
+   }
+  }
   const countDecoded = async pc => {
    const inbound = [...(await pc.getStats()).values()].filter(report => report.type === 'inbound-rtp');
    return { frames: inbound.find(report => report.kind === 'video')?.framesDecoded || 0,

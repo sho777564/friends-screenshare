@@ -2,10 +2,12 @@
  * Microphone and screen audio MUST remain separate throughout the media path.
  */
 (function (root, factory) {
-    const api = factory(typeof module === 'object' && module.exports ? require('./voice-route.js') : root.FriendsVoiceRoute);
+    const node = typeof module === 'object' && module.exports;
+    const api = factory(node ? require('./voice-route.js') : root.FriendsVoiceRoute,
+        node ? require('./share-protection.js') : root.FriendsShareProtection);
     if (typeof module === 'object' && module.exports) module.exports = api;
     else root.FriendsMedia = api;
-})(typeof window === 'object' ? window : globalThis, function (voiceModule) {
+})(typeof window === 'object' ? window : globalThis, function (voiceModule, protection) {
     'use strict';
     const SIGNAL = 'https://p2p.mirotalk.com';
     const VOICE_ROUTE_DESCRIPTION = 'friends-voice-route-v2';
@@ -15,7 +17,7 @@
         /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value) ? value.toLowerCase() : null;
     const signaledIdentity = info => stableIdentity(info?.extras?.friends_room_identity) || stableIdentity(info?.peer_uuid);
     const VOICE_BITRATE = 64_000;
-    const SOUND_BITRATE = 256_000;
+    const SOUND_BITRATE = protection.fullSound;
     const MIN_VIDEO_BITRATE = 50_000;
     const peerVideoBudget=(quality,peers)=>({...quality,bitrate:quality.bitrate/Math.max(1,peers)});
     // Split the configured upload ceiling among viewers, then return the unused
@@ -100,7 +102,7 @@
             this.rtts = [];
             this.estimates = [];
             this.goodSince = null;
-            this.lastCut = -Infinity;
+            this.lastCut = this.lastStep = -Infinity;
             this.reason = 'starting';
             this.lastIncrease = -Infinity;
             this.audioReserve = 0;
@@ -183,6 +185,24 @@
                     }
                 } else {
                     this.reason = 'stable';
+                }
+            }
+            // Low-rate screens can get stuck at the floor after short RTT spikes.
+            // Use three independent estimates and real receiver progress before
+            // raising the profile. A new drop, freeze or rising queue vetoes it.
+            const progressing = sample.receiverProgress && !delayed && !losing && sample.remoteLoss < 2 &&
+                rtt > 0 && rtt < 150 && sample.sentVideoBps > 0 && fresh > 0;
+            this.progress = progressing && now - this.lastProgress < 5000 ? this.progress+1 : progressing ? 1 : 0;
+            this.lastProgress = now;
+            if (this.progress >= 3 && recent.length === 3 && now-this.lastCut >= 4000 &&
+                now-this.lastStep >= 4000) {
+                const safe = Math.min(maximum, recent[0]*.8-this.audioReserve);
+                const step = current < 150000 ? 150000 : Math.min(current*1.6, current+1000000);
+                const next = Math.min(safe, step);
+                if (next > target && next >= current + 20000) {
+                    target = next;
+                    this.lastStep = this.lastIncrease = now;
+                    this.reason = 'recovering';
                 }
             }
             if (this.probeBps > target) this.reason = 'probing';
@@ -314,6 +334,12 @@
                 freezeCount: counterDelta(r.freezeCount, old?.freezeCount),
                 freezeMs: freezeSeconds === null ? null : freezeSeconds * 1000,
                 droppedFrames: counterDelta(r.framesDropped, old?.framesDropped),
+                ...(kind === 'screen' ? {
+                    retransmitted: outgoing ? counterDelta(r.retransmittedPacketsSent, old?.retransmittedPacketsSent)
+                        : counterDelta(r.retransmittedPacketsReceived, old?.retransmittedPacketsReceived),
+                    fecReceived: counterDelta(r.fecPacketsReceived, old?.fecPacketsReceived),
+                    nack: counterDelta(r.nackCount, old?.nackCount),
+                } : {}),
                 concealedSamples,
                 concealedPct: kind === 'voice' && !outgoing && audioSamples > 0 && concealedSamples !== null
                     ? Math.min(100, 100 * concealedSamples / audioSamples) : undefined,
@@ -581,6 +607,20 @@
             p.routeReview = null;
             this.emit('route-result', { id:p.id, ...p.routeResult });
         }
+        resetPlayback(id) {
+            const p = this.peers.get(id);
+            p?.playback?.reset(p.tx);
+        }
+        updatePlayback(p, sample, watching, controlling, now = Date.now(), withSound = true) {
+            if (!watching || controlling || sample.state !== 'connected') {
+                p.playback?.reset(p.tx);
+                sample.playoutTargetMs = null;
+                return;
+            }
+            const video = sample.media.find(m => m.kind === 'screen' && m.direction === 'receive');
+            const playback = p.playback ||= new protection.Playback();
+            sample.playoutTargetMs = playback.observe(p.tx, video, now, withSound);
+        }
         async checkScreenRoute(p, sample, now = Date.now(), watching = true) {
             const screen = sample.media.find(m => m.kind === 'screen' && m.direction === 'receive');
             const point = watching && screen?.lossMeasured && screen.bitrate > 0 &&
@@ -697,18 +737,24 @@
                 const outgoing = sent.find(m => m.kind === 'screen');
                 if (!outgoing?.width || !outgoing.height) continue;
                 const soundRate = sent.find(m => m.kind === 'sound')?.bitrate ?? SOUND_BITRATE;
+                const feedback = now - p.delivered?.at < 5500 && p.delivered !== p.lastDelivery ? p.delivered : null;
+                const policy = p.sendPolicy ||= new protection.SendPolicy();
+                const videoLoss = feedback?.loss ?? (outgoing.remoteLossFresh ? outgoing.remoteLoss : undefined);
+                policy.observe({now, mbps:sample.availableMbps, rtt:sample.rttMs, loss:videoLoss,
+                    outgoing, auto:this.quality.codec === 'auto', sound:this.tracks.sound?.enabled});
+                const soundLimit = p.soundRejected ? SOUND_BITRATE : policy.sound;
                 // The original voice sender stays active during alternate-route monitoring.
                 // RED can roughly double the Opus payload. Account for measured bytes
                 // without charging peers using ordinary Opus for a second copy.
                 const voiceRate = sample.primaryVoiceBps ?? sent.find(m => m.kind === 'voice')?.bitrate;
                 const voiceReserve = Number.isFinite(voiceRate) ? Math.min(144_000, Math.max(VOICE_BITRATE, voiceRate)) : VOICE_BITRATE;
                 const audioReserve = (this.tracks.voice?.enabled ? voiceReserve : 0)
-                    + (this.tracks.sound?.enabled ? Math.min(SOUND_BITRATE, Math.max(128_000, soundRate * 1.15)) : 0);
-                const feedback = now - p.delivered?.at < 5500 && p.delivered !== p.lastDelivery ? p.delivered : null;
+                    + (this.tracks.sound?.enabled ? Math.min(soundLimit, Math.max(128_000, soundRate * 1.15)) : 0);
                 const remoteLoss = Math.max(feedback?.loss ?? 0, ...sent.map(m =>
                     m.remoteLossFresh && Number.isFinite(m.remoteLoss) && !(sample.voiceRoute && m.kind === 'voice') ? m.remoteLoss : 0));
                 const deliveryStable = p.videoRecovery?.good >= 2 && remoteLoss < 2 && this.quality.mode !== 'detail';
                 p.videoBudget.update({ ...sample, allocatedBps, remoteLoss, audioReserve, deliveryStable,
+                    receiverProgress: feedback?.fps > 0 && feedback.freezeMs < 150,
                     sentVideoBps: outgoing.bitrate }, maximum, now);
                 observations.set(p, { outgoing, remoteLoss });
             }
@@ -734,6 +780,8 @@
                 sample.videoTargetWidth = profile.width;
                 sample.videoTargetHeight = profile.height;
                 sample.audioReserveKbps = p.videoBudget.audioReserve / 1000;
+                sample.soundLimitKbps = this.tracks.sound?.enabled ? this.soundLimit(p)/1000 : undefined;
+                sample.repairRequested = !!p.sendPolicy?.protect;
                 if (now - p.delivered?.at < 5500) {
                     sample.deliveredFps = p.delivered.fps;
                     sample.deliveredHeight = p.delivered.height;
@@ -798,6 +846,7 @@
                 } else if (data.type === 'viewer' && typeof data.video === 'boolean') {
                     if (p.remoteVideoEnabled === data.video) return;
                     p.remoteVideoEnabled = data.video;
+                    p.sendPolicy?.reset();
                     p.delivered = p.lastDelivery = null;
                     p.stalls = 0;
                     if (p.videoRecovery) p.videoRecovery.good = 0;
@@ -939,6 +988,8 @@
             if (kind === 'screen' && this.tracks.screen !== track) {
                 for (const p of this.peers.values()) {
                     p.videoRecovery = p.delivered = p.lastDelivery = null;
+                    p.sendPolicy?.reset();
+                    p.videoBudget = new VideoBudget();
                     p.stalls = 0;
                 }
             }
@@ -950,15 +1001,21 @@
                 if (!p.tx[kind]) return;
                 await p.tx[kind].sender.replaceTrack(track || null);
                 if (track) await this.applySenderQuality(p);
+                else if (kind === 'screen' && this.tracks.sound) await this.applySenderQuality(p, 'sound');
             }));
         }
         applySenderQuality(p, onlyKind) {
             p.qualityQueue = (p.qualityQueue || Promise.resolve()).catch(() => {}).then(() => this.setSenderQuality(p, onlyKind));
             return p.qualityQueue;
         }
+        soundLimit(p) {
+            return this.quality.adaptive && this.tracks.screen && p.remoteVideoEnabled !== false &&
+                !p.soundRejected ? p.sendPolicy?.sound ?? SOUND_BITRATE : SOUND_BITRATE;
+        }
         async setSenderQuality(p, onlyKind) {
             if (this.peers.get(p.id) !== p || p.pc.connectionState === 'closed') return;
-            for (const kind of onlyKind ? [onlyKind] : KINDS) {
+            const kinds = onlyKind === 'screen' ? ['sound','screen'] : onlyKind ? [onlyKind] : KINDS;
+            for (const kind of kinds) {
                 const sender = p.tx[kind]?.sender;
                 if (!sender) continue;
                 if (!sender.track || p.pc.signalingState !== 'stable') continue;
@@ -966,11 +1023,15 @@
                 if (!params.encodings?.length) continue;
                 const profile = kind === 'screen' ? this.encodingQuality(p) : null;
                 const active = p.remoteVideoEnabled !== false;
-                const bitrate = profile ? Math.round(profile.bitrate * 1_000_000) : kind === 'sound' ? SOUND_BITRATE : VOICE_BITRATE;
+                const bitrate = profile ? Math.round(profile.bitrate * 1_000_000) : kind === 'sound' ? this.soundLimit(p) : VOICE_BITRATE;
+                const policy = profile && p.sendPolicy;
+                const desired = policy && policy.codec(params, this.quality.codec);
+                const switchCodec = desired && params.encodings.some(enc => enc.codec?.mimeType !== desired.mimeType);
                 const sameEncodings = params.encodings.every(enc => enc.maxBitrate === bitrate
                     && (!profile || ((enc.active !== false) === active && enc.maxFramerate === profile.fps && enc.scaleResolutionDownBy === profile.scale)));
-                if (sameEncodings && (!profile || params.degradationPreference === profile.degradation)) continue;
+                if (!switchCodec && sameEncodings && (!profile || params.degradationPreference === profile.degradation)) continue;
                 for (const enc of params.encodings) {
+                    if (switchCodec) enc.codec = desired;
                     enc.maxBitrate = bitrate;
                     if (profile) {
                         enc.active = active;
@@ -979,8 +1040,23 @@
                     }
                 }
                 if (profile) params.degradationPreference = profile.degradation;
-                try { await sender.setParameters(params); }
-                catch (error) { this.emit('warning', { message: '浏览器未接受部分编码参数：' + error.message }); }
+                try {
+                    await sender.setParameters(params);
+                    if (switchCodec) {
+                        const applied = sender.getParameters().encodings[0]?.codec;
+                        if (applied?.mimeType !== desired.mimeType) throw new Error('编码切换未生效');
+                        policy.override = true;
+                    }
+                } catch (error) {
+                    if (switchCodec) {
+                        // Retry with a fresh transaction ID and the current codec.
+                        policy.protect = policy.override = false;
+                        policy.blocked = true;
+                        return this.setSenderQuality(p, 'screen');
+                    }
+                    if (kind === 'sound') p.soundRejected = true;
+                    this.emit('warning', { message: '浏览器未接受部分编码参数：' + error.message });
+                }
             }
         }
         async updateQuality(quality) {
@@ -992,6 +1068,7 @@
                 await screen.applyConstraints(displayConstraints(this.quality).video);
             }
             for (const p of this.peers.values()) {
+                if (codecChanged || !this.quality.adaptive) p.sendPolicy?.reset();
                 await this.applySenderQuality(p);
                 // Only renegotiate when changing codec, not on every bitrate change.
                 if (codecChanged) { this.setCodecs(p); if (p.pc.signalingState === 'stable') await this.negotiate(p); }
@@ -1049,6 +1126,8 @@
                 const local = pair && reports.get(pair.localCandidateId), remote = pair && reports.get(pair.remoteCandidateId);
                 if (p.selectedPair && pair?.id && p.selectedPair !== pair.id) {
                     p.videoBudget = new VideoBudget();
+                    p.sendPolicy?.reset();
+                    p.playback?.reset(p.tx);
                     p.delivered = p.lastDelivery = p.videoRecovery = null;
                     p.stalls = 0;
                     p.routeSamples = [];
