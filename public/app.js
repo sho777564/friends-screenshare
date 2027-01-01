@@ -85,6 +85,7 @@ $('micGainValue').textContent=settings.micGain+'%';$('masterValue').textContent=
 function buttonIcon(id,name){$(id).innerHTML=icon(name);}
 function effectiveMuted(){return micMuted||deafened||(settings.inputMode==='ptt'&&!pttPressed);}
 function syncControls(){
+    cameraControls();
     document.body.classList.toggle('in-room',joined);
     const off=!rawMic||effectiveMuted();
     for(const id of ['mic','miniMic']){buttonIcon(id,off?'micOff':'mic');$(id).classList.toggle('muted-button',off);$(id).setAttribute('aria-label',off?'开启麦克风':'静音麦克风');$(id).title=$(id).getAttribute('aria-label')+' · Ctrl+Shift+M';}
@@ -118,7 +119,7 @@ function syncControls(){
 }
 function publish(speaking = false) {
     const screen = !!display && !!localShareId && !shareHold;
-    call.sendData({ type: 'state', mic: !!rawMic && !effectiveMuted(), screen,
+    call.sendData({ type: 'state', camera:!!cameraCapture, mic: !!rawMic && !effectiveMuted(), screen,
         shareId: screen ? localShareId : undefined, sound: screen && soundEnabled,
         deafened, speaking: speaking === true });
 }
@@ -396,6 +397,7 @@ async function enumerate(){
     const scan=++deviceScan;
     const devices=await navigator.mediaDevices.enumerateDevices();
     if(scan!==deviceScan)return;
+    cameraDevices(devices);
     for(const [id,kind,label] of [['input','audioinput','系统默认麦克风'],['output','audiooutput','系统默认扬声器']]){
         const select=$(id),current=settings[id];select.replaceChildren(new Option(label,''));
         for(const device of devices.filter(d=>d.kind===kind&&d.deviceId!=='default'))select.add(new Option(device.label||label,device.deviceId));
@@ -671,6 +673,7 @@ $('shareSound').onclick=()=>run(async()=>{
     syncControls();publish();
 });
 async function releaseMedia(){
+    stopCamera();
     shareLog.endAll('room-left');
     localShareId = null;
     syncShareLogControls();
@@ -686,6 +689,7 @@ async function releaseMedia(){
     syncControls();
 }
 async function leaveRoom(){
+    stopCamera();
     const results=await Promise.allSettled([stopShare(),call.setTrack('voice',null)]);
     for(const r of results)if(r.status==='rejected')diagnostic('room','error',r.reason);
     call.leave();
@@ -712,6 +716,7 @@ function settingsTab(tab){
         button.classList.toggle('selected',selected);
         if(selected)button.setAttribute('aria-current','page');else button.removeAttribute('aria-current');
     }
+    cameraControls();
     document.querySelector('.settings-content').scrollTop=0;
 }
 for(const button of document.querySelectorAll('[data-tab]'))button.onclick=()=>settingsTab(button.dataset.tab);
@@ -847,6 +852,7 @@ function watchReason(item) {
 function canWatchVideo(item) { return watchReason(item) === 'watching'; }
 
 function updateRemoteViews() {
+    renderCameras();
     for (const [id, item] of cards) renderWatch(id, item);
 }
 
@@ -913,12 +919,14 @@ async function toggleWatching(id) {
 }
 async function enterMini(peer) {
     if (!native?.mini) throw new Error('请使用 2.5 桌面版的小窗功能');
-    if (!cards.has(peer)) return;
+    if (!cards.has(peer) && !cameraTiles.has(peer)) return;
     if (fullscreenArea) await exitFullscreen();
     await native.mini(true);
     closeMix();
     closeStats();
+    if (!cards.has(peer) && !cameraTiles.has(peer)) { await native.mini(false);return; }
     miniPeer = peer;
+    for (const [key,item] of cameraTiles)item.card.classList.toggle('mini-target',key===peer);
     for (const [id, item] of cards) item.card.classList.toggle('mini-target', id === peer);
     document.body.classList.add('mini-mode');
     $('miniReturn').hidden = false;
@@ -927,7 +935,7 @@ async function enterMini(peer) {
 function restoreMiniView() {
     miniPeer = null;
     document.body.classList.remove('mini-mode');
-    for (const item of cards.values()) item.card.classList.remove('mini-target');
+    for (const item of [...cards.values(),...cameraTiles.values()]) item.card.classList.remove('mini-target');
     $('miniReturn').hidden = true;
     updateRemoteViews();
     layoutMedia();
@@ -954,6 +962,7 @@ call.addEventListener('track',event=>{
     const {id,kind,stream,revision}=event.detail;
     const peer=call.peers.get(id);
     if(!peer)return;
+    if(kind==='camera'){layoutMedia();return;}
     const item=peerCard(event.detail);
     if(kind==='screen'){item.stream=stream;renderWatch(id,item);}
     else run(async()=>{
@@ -1011,7 +1020,7 @@ call.addEventListener('data', event => {
     if (data.type === 'state') {
         const previousShare = peerState.get(id)?.shareId;
         const shareId = typeof data.shareId === 'string' ? data.shareId : null;
-        peerState.set(id, { mic:!!data.mic, deafened:!!data.deafened, speaking:!!data.speaking, screen:!!data.screen, sound:!!data.sound, shareId });
+        peerState.set(id, { camera:data.camera===true, mic:!!data.mic, deafened:!!data.deafened, speaking:!!data.speaking, screen:!!data.screen, sound:!!data.sound, shareId });
         const item = cards.get(id);
         if (item) {
             item.card.classList.toggle('speaking', !!data.speaking);
@@ -1026,6 +1035,7 @@ call.addEventListener('data', event => {
         renderMembers();
     }
 });
+setupCamera();
 setupStage();
 
 for(const dialog of document.querySelectorAll('dialog:not(#phoneCallDialog)')){
@@ -1142,6 +1152,7 @@ setInterval(async()=>{
         }
         call.networkHealth.sample(joined ? peers : []);
         recordVoiceQuality(peers);
+        await call.adaptCameras(peers);
         await call.adaptVideo(peers);
         if (call.socket !== socket) return;
         recentStats=peers;
@@ -1188,11 +1199,11 @@ function renderStatsDetails(peers) {
             box.append(group);
         }
         for (const m of peer.media) {
-            if (!['voice','screen','sound'].includes(m.kind)) continue;
+            if (!['voice','screen','sound','camera'].includes(m.kind)) continue;
             const sharing = m.direction === 'receive' ? peerState.get(peer.id)?.screen : !!display;
             if (!(m.bitrate > 0) && !(m.kind === 'screen' && sharing)) continue;
             const incoming = m.direction === 'receive';
-            const mediaName = {voice:'语音',sound:'共享声音',screen:'画面'}[m.kind];
+            const mediaName = {voice:'语音',sound:'共享声音',screen:'画面',camera:'摄像头'}[m.kind];
             const direction = incoming ? '你收到'+participant+'的'+mediaName : participant+'接收你的'+mediaName;
             const delivered = live?.delivered;
             const fresh = !incoming && m.kind === 'screen' && live?.remoteVideoEnabled !== false &&
@@ -1210,7 +1221,7 @@ function renderStatsDetails(peers) {
             const fps = incoming ? m.fps : fresh ? delivered.fps : null;
             const height = incoming ? Math.min(m.width,m.height) : fresh ? delivered.height : null;
             const freeze = incoming ? m.freezeMs : fresh ? delivered.freezeMs : null;
-            const frameText = m.kind === 'screen' && Number.isFinite(fps) ?
+            const frameText = (m.kind === 'screen' || m.kind === 'camera') && Number.isFinite(fps) ?
                 ' · 实收 '+(height ? fmt(height)+'p / ' : '')+fmt(fps,1)+' fps' : '';
             line(direction+' · '+status+frameText+(Number.isFinite(loss) ? ' · 丢包 '+fmt(loss,1)+'%' : '')
                 +(incoming && m.kind==='voice' && Number.isFinite(m.concealedPct)?' · 需补音 '+fmt(m.concealedPct,1)+'%':'')
@@ -1266,14 +1277,17 @@ function renderStatsDetails(peers) {
             box.append(line);
         }
         for(const media of peer.media){
-            if(media.kind!=='screen'){
+            const camera = media.kind==='camera';
+            if(!camera && media.kind!=='screen'){
                 if(media.direction==='receive')line((media.kind==='voice'?'语音 ':'共享声音 ')+fmt(media.bitrate===null?null:media.bitrate/1000)+' kbps');
                 continue;
             }
-            if(media.direction==='send' ? !display||shareHold||live?.remoteVideoEnabled===false :
+            if(camera){
+                if(media.direction==='send' ? !cameraCapture || !live?.cameraCapable : !peerState.get(peer.id)?.camera)continue;
+            }else if(media.direction==='send' ? !display||shareHold||live?.remoteVideoEnabled===false :
                 !peerState.get(peer.id)?.screen||!item||!canWatchVideo(item))continue;
             const resolution=(media.width||'—')+'×'+(media.height||'—');
-            line([(media.direction==='send'?'发出 ':'收到 ')+resolution,fmt(media.fps,1)+' fps',
+            line([(media.direction==='send'?'发出 ':'收到 ')+(camera?'摄像头 ':'')+resolution,fmt(media.fps,1)+' fps',
                 fmt(media.bitrate===null?null:media.bitrate/1e6,2)+' Mbps',media.codec,
                 {cpu:'编码负载限制',bandwidth:'网络带宽限制'}[media.limitation]].filter(Boolean).join(' · '));
         }
@@ -1305,7 +1319,7 @@ $('openShareLogs').onclick = () => run(() => native.shareLogs.open());
 $('markShareStall').onclick = () => run(async () => {
     if (await shareLog.event('mark')) toast('已在共享日志中标记卡顿。');
 });
-window.addEventListener('pagehide',()=>{display?.getTracks().forEach(t=>t.stop());rawMic?.getTracks().forEach(t=>t.stop());call.leave();voice.stop();mixer.stop();});
+window.addEventListener('pagehide',()=>{stopCamera();display?.getTracks().forEach(t=>t.stop());rawMic?.getTracks().forEach(t=>t.stop());call.leave();voice.stop();mixer.stop();});
 syncShareLogControls();
 syncControls();
 if(preferences.damaged)toast('上次的设置无法读取，已保留原数据。本次使用默认设置。',true);

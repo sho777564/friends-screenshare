@@ -11,7 +11,26 @@
     'use strict';
     const SIGNAL = 'https://p2p.mirotalk.com';
     const VOICE_ROUTE_DESCRIPTION = 'friends-voice-route-v2';
-    const KINDS = ['voice', 'sound', 'screen'];
+    // Keep the legacy audio/audio/display mids. Never attach a camera before
+    // the other endpoint has explicitly advertised the fourth slot.
+    const KINDS = ['voice', 'sound', 'screen', 'camera'];
+    const cameraProfiles = [
+        {height:144, fps:6, bitrate:65000},
+        {height:240, fps:12, bitrate:150000},
+        {height:360, fps:20, bitrate:400000},
+        {height:720, fps:30, bitrate:1200000},
+        {height:1080, fps:30, bitrate:2200000},
+    ];
+    function cameraTier(sample, sharing) {
+        const loss = Math.max(0,...sample.media.filter(m => m.direction === 'send' && m.remoteLossFresh)
+            .map(m => m.remoteLoss || 0));
+        const mbps = sample.availableMbps ?? Infinity;
+        const cpu = sample.media.some(m => m.direction === 'send' && m.limitation === 'cpu');
+        if (loss >= 10 || mbps < (sharing ? 2 : .55) || sample.rttMs >= 350) return 0;
+        if (cpu || loss >= 4 || mbps < (sharing ? 4 : 1) || sample.rttMs >= 230) return 1;
+        if (sharing || loss >= 2 || mbps < 2) return 2;
+        return mbps < 4 ? 3 : 4;
+    }
     const MAX_PARTICIPANTS=4;
     const stableIdentity = value => typeof value === 'string' &&
         /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value) ? value.toLowerCase() : null;
@@ -377,8 +396,8 @@
             this.peerSequence = 0;
             this.chatSession = crypto.randomUUID();
             this.productVersion = options.productVersion || 'web';
-            this.tracks = { voice: null, sound: null, screen: null };
-            this.streams = { voice: null, sound: null, screen: null };
+            this.tracks = { voice: null, sound: null, screen: null, camera: null };
+            this.streams = { voice: null, sound: null, screen: null, camera: null };
             this.previous = new Map();
             this.socket = null;
             this.signalState = 'idle';
@@ -522,8 +541,8 @@
             // screen/camera sender-index confusion, and simultaneous renegotiation.
             if (config.should_create_offer) {
                 for (const kind of KINDS) {
-                    const track = this.tracks[kind];
-                    p.tx[kind] = pc.addTransceiver(track || (kind === 'screen' ? 'video' : 'audio'), {
+                    const track = kind === 'camera' ? null : this.tracks[kind];
+                    p.tx[kind] = pc.addTransceiver(track || (kind === 'screen' || kind === 'camera' ? 'video' : 'audio'), {
                         direction: 'sendrecv', streams: track ? [this.streams[kind]] : [],
                     });
                 }
@@ -754,7 +773,7 @@
             for (const [p, allocatedBps] of before) {
                 const sample = samples.get(p.id);
                 if (!this.quality.adaptive || !allocatedBps || !sample?.protocol || p.pc.connectionState !== 'connected') continue;
-                const sent = sample.media.filter(m => m.direction === 'send');
+                const sent = sample.media.filter(m => m.direction === 'send' && m.kind !== 'camera');
                 const outgoing = sent.find(m => m.kind === 'screen');
                 if (!outgoing?.width || !outgoing.height) continue;
                 const soundRate = sent.find(m => m.kind === 'sound')?.bitrate ?? SOUND_BITRATE;
@@ -828,7 +847,7 @@
                 channel.send(JSON.stringify({
                     type: 'hello', version: '2.5.0', identity: this.uuid, // Compatibility level.
                     productVersion: this.productVersion, chatSession: this.chatSession, chatAck: 1,
-                    screenFeedback: 1, participants: MAX_PARTICIPANTS, control: 2, chatImage: 1, friendRequests: 1,
+                    camera: 1, screenFeedback: 1, participants: MAX_PARTICIPANTS, control: 2, chatImage: 1, friendRequests: 1,
                     lanSummary: this.networkHealth?.probe ? 1 : 0,
                     voiceRoute: this.voiceRoutes ? 1 : 0, voiceRouteSignal: this.voiceRoutes ? 2 : 0,
                     voiceRouteRelief: this.voiceRoutes ? 1 : 0,
@@ -855,6 +874,8 @@
                     // Older clients provide their room identity only over the data channel.
                     p.identity ||= stableIdentity(data.identity);
                     if (p.identity && !this.keepLatestPeer(p)) return;
+                    p.cameraCapable = data.camera === 1 && !!p.tx.camera;
+                    if (p.tx.camera && this.tracks.camera) this.syncCamera(p).catch(e=>this.fail(e));
                     this.emit('compatibility', { id: p.id, version: data.version, control: data.control });
                 } else if (data.type === 'lan-summary') {
                     this.networkHealth?.receive(p, data.summary);
@@ -987,8 +1008,13 @@
                     for (let i = 0; i < KINDS.length; i++) {
                         const kind = KINDS[i];
                         p.tx[kind] = slots.find(t => t.mid === String(i));
+                        if (kind === 'camera' && !p.tx[kind]) continue; // 2.8.4 and earlier
                         if (!p.tx[kind]) throw new Error('音轨布局不兼容，请双方都使用增强版。');
                         p.tx[kind].direction = 'sendrecv';
+                        if (kind === 'camera') {
+                            await this.syncCamera(p);
+                            continue;
+                        }
                         await p.tx[kind].sender.replaceTrack(this.tracks[kind]);
                         if (this.streams[kind]) p.tx[kind].sender.setStreams(this.streams[kind]);
                     }
@@ -1008,6 +1034,33 @@
             if (!p.pc.remoteDescription) { p.ice.push(ice_candidate); return; }
             await p.pc.addIceCandidate(ice_candidate);
         }
+        syncCamera(p) {
+            // A late hello, renegotiation or fast device switch must never
+            // reattach an old track after the owner has turned capture off.
+            p.cameraQueue = (p.cameraQueue || Promise.resolve()).catch(()=>{}).then(async()=>{
+                if (this.peers.get(p.id) !== p || !p.tx.camera) return;
+                const track = p.cameraCapable ? this.tracks.camera : null;
+                const sender = p.tx.camera.sender;
+                if (sender.track !== track) await sender.replaceTrack(track);
+                if (track) await this.applySenderQuality(p, 'camera');
+            });
+            return p.cameraQueue;
+        }
+        async adaptCameras(stats) {
+            if (!this.tracks.camera) return;
+            await Promise.all(stats.map(async sample=>{
+                const p = this.peers.get(sample.id);
+                if (!p?.cameraCapable || p.pc.connectionState !== 'connected') return;
+                const tier = cameraTier(sample, this.tracks.screen && p.remoteVideoEnabled !== false);
+                const current = p.cameraTier ?? 3;
+                p.cameraGood = tier > current ? (p.cameraGood || 0)+1 : 0;
+                if (tier < current || p.cameraGood >= 3) {
+                    p.cameraTier = Math.min(tier, current+1);
+                    p.cameraGood = 0;
+                    await this.applySenderQuality(p,'camera');
+                }
+            }));
+        }
         async setTrack(kind, track, stream = null) {
             if (!KINDS.includes(kind)) throw new Error('Unknown media kind');
             if (kind === 'screen' && this.tracks.screen !== track) {
@@ -1020,13 +1073,14 @@
             }
             this.tracks[kind] = track || null;
             this.streams[kind] = track ? (stream || new MediaStream([track])) : null;
-            if (track && 'contentHint' in track) track.contentHint = kind === 'screen' ? videoHint(this.quality.mode) : kind === 'sound' ? 'music' : 'speech';
+            if (track && 'contentHint' in track) track.contentHint = kind === 'camera' ? 'motion' : kind === 'screen' ? videoHint(this.quality.mode) : kind === 'sound' ? 'music' : 'speech';
             await Promise.all([...this.peers.values()].map(async p => {
+                if (kind === 'camera') return this.syncCamera(p);
                 if (kind === 'voice') await this.voiceRoutes?.updateTrack(p);
                 if (!p.tx[kind]) return;
                 await p.tx[kind].sender.replaceTrack(track || null);
                 if (track) await this.applySenderQuality(p);
-                else if (kind === 'screen' && this.tracks.sound) await this.applySenderQuality(p, 'sound');
+                else if (kind === 'screen') await this.applySenderQuality(p, 'screen');
             }));
         }
         applySenderQuality(p, onlyKind) {
@@ -1039,13 +1093,27 @@
         }
         async setSenderQuality(p, onlyKind) {
             if (this.peers.get(p.id) !== p || p.pc.connectionState === 'closed') return;
-            const kinds = onlyKind === 'screen' ? ['sound','screen'] : onlyKind ? [onlyKind] : KINDS;
+            const kinds = onlyKind === 'screen' ? ['sound','screen','camera'] : onlyKind ? [onlyKind] : KINDS;
             for (const kind of kinds) {
                 const sender = p.tx[kind]?.sender;
                 if (!sender) continue;
                 if (!sender.track || p.pc.signalingState !== 'stable') continue;
                 const params = sender.getParameters();
                 if (!params.encodings?.length) continue;
+                if (kind === 'camera') {
+                    const sharing = this.tracks.screen && p.remoteVideoEnabled !== false;
+                    const limit = Math.min(p.cameraTier ?? 3, sharing ? 2 : this.peers.size > 1 ? 3 : 4);
+                    const tier = cameraProfiles[limit];
+                    const {width,height,frameRate} = sender.track.getSettings();
+                    const scaleResolutionDownBy = Math.max(1,(Math.min(width,height) || 0)/tier.height);
+                    const target = {priority:'very-low', maxBitrate:tier.bitrate, maxFramerate:Math.min(frameRate || 30,tier.fps), scaleResolutionDownBy};
+                    if (params.encodings.every(enc=>Object.keys(target).every(k=>enc[k] === target[k]))) continue;
+                    for (const enc of params.encodings) Object.assign(enc,target);
+                    params.degradationPreference = 'balanced';
+                    try { await sender.setParameters(params); }
+                    catch { if (!p.cameraWarning) this.emit('warning',{message:'摄像头暂时使用系统默认画质'}); p.cameraWarning=true; }
+                    continue;
+                }
                 const profile = kind === 'screen' ? this.encodingQuality(p) : null;
                 const active = p.remoteVideoEnabled !== false;
                 const bitrate = profile ? Math.round(profile.bitrate * 1_000_000) : kind === 'sound' ? this.soundLimit(p) : VOICE_BITRATE;
@@ -1190,5 +1258,5 @@
             return output;
         }
     }
-    return { Conference, tuneSdp, displayConstraints, codecOrder, defaults, KINDS,videoHint,degradationFor,directIceServers,MAX_PARTICIPANTS,peerVideoBudget,videoRates,VideoBudget,videoFrameTarget,videoProfile };
+    return { Conference, cameraTier, tuneSdp, displayConstraints, codecOrder, defaults, KINDS,videoHint,degradationFor,directIceServers,MAX_PARTICIPANTS,peerVideoBudget,videoRates,VideoBudget,videoFrameTarget,videoProfile };
 });

@@ -5,6 +5,8 @@ Object.assign(iconPaths, {
     grid:'<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/>',
     mini:'<rect x="2" y="4" width="20" height="16" rx="2"/><rect x="12" y="11" width="7" height="6" rx="1"/>',
     mixer:'<path d="M3 7h3m5 0h10M3 17h10m5 0h3"/><circle cx="8.5" cy="7" r="2.5"/><circle cx="15.5" cy="17" r="2.5"/>',
+    camera:'<rect x="2" y="5.5" width="13.5" height="13" rx="2.5"/><path d="m15.5 10 6-3.5v11l-6-3.5"/>',
+    cameraOff:'<path d="m3 3 18 18M9 5.5h4a2.5 2.5 0 0 1 2.5 2.5v2l6-3.5v10M15 18a2.5 2.5 0 0 1-2 .5H4.5A2.5 2.5 0 0 1 2 16V8q0-2 2-2.5"/>',
     pin:'<path d="m16 3 5 5-3 1-5 6v4l-8-8h4l6-5zM9 15l-6 6"/>',
     pointer:'<path d="m4 3 6 17 3-7 7-3zM13 13l7 7"/>',
     sendFile:'<path d="M13 3H5v18h14V9l-6-6v6h6M8 15h7m-3-3 3 3-3 3"/>',

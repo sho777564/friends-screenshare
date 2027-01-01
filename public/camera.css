@@ -1,0 +1,32 @@
+/* Camera controls and preview */
+.control-item.camera-controls {display:flex;flex-direction:row;align-items:stretch;gap:1px}
+.mini-mode #cameraOptions {display:none}
+.mini-mode #camera {width:32px;padding:0}
+.camera-controls .round {flex-shrink:0}
+body:not(.mini-mode) .camera-controls #camera {border-radius:7px 0 0 7px}
+#camera.camera-live {background:#233a35;color:var(--green);border-color:#36544e}
+#camera[aria-busy=true]{opacity:.65}
+#cameraOptions {display:flex;align-items:center;justify-content:center;width:22px;padding:0;color:var(--muted);background:#2a2b32;border:1px solid #ffffff0e;border-radius:0 7px 7px 0}
+#cameraOptions svg {width:14px;height:14px}
+#cameraOptions:hover {background:#373842;color:var(--text)}
+#cameraPreviewBox {margin:18px 0;display:grid;place-items:center;height:clamp(128px,25vh,240px);overflow:hidden;background:#101114;border:1px solid var(--line);border-radius:7px}
+#cameraPreview {height:100%;width:100%;object-fit:contain;min-height:0}
+#cameraPlaceholder svg {width:30px;height:30px;color:var(--muted)}
+#cameraSettingsToggle {margin-top:12px;min-height:34px}
+.mirror-self :is(#cameraPreview,.camera-self video) {transform:scaleX(-1)}
+.camera-card .video-area video {display:block;width:100%;height:100%;object-fit:contain}
+body:not(.mini-mode) #screens .camera-card.on-stage .video-area:not(.fullscreen-media) {background:#101114;overflow:hidden;border-radius:7px}
+#screens .camera-card.speaking .video-area:not(.fullscreen-media) {outline:1px solid var(--green);outline-offset:-1px}
+.camera-caption {position:absolute;bottom:8px;left:8px;padding:4px 8px;max-width:55%;text-overflow:ellipsis;white-space:nowrap;overflow:hidden;font-size:12px;color:#fff;background:#16171cd9;border-radius:5px;pointer-events:none}
+#screens[data-layout=grid] .camera-card .camera-caption,
+#screens[data-layout=focus] .camera-card:not(.primary-view) .camera-caption,
+.camera-card .fullscreen-media .camera-caption {display:none}
+.mini-mode .camera-card .view-tools {display:none}
+.in-room:not(.mini-mode) #screens.many-feeds[data-layout=grid] {grid-template-columns:repeat(3,minmax(0,1fr))}
+#screens.many-feeds[data-layout=focus] .primary-view {grid-row:1/span var(--feed-rows)}
+#screens.many-feeds[data-layout=focus] .on-stage:not(.primary-view) .focus-tile {max-width:calc(100% - 16px);padding:3px 6px;top:4px;left:4px}
+@media (max-width:1180px) {
+  body.in-room:not(.mini-mode) .controls-cluster {gap:7px}
+  body.in-room:not(.mini-mode) .controls-cluster .round:not(#shareSound){width:39px}
+  body.in-room:not(.mini-mode) .controls-cluster #shareSound span {display:none}
+}

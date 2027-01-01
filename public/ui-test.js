@@ -80,6 +80,26 @@ async function runUISmoke() {
         // The generated tracks below belong to an active room, after the leave tests.
         joined=true;
         syncControls();
+        check('Joining and opening camera settings do not start capture', !cameraCapture && !call.tracks.camera);
+        const originalCapture=navigator.mediaDevices.getUserMedia;
+        try {
+            const surface=document.createElement('canvas');
+            surface.width=640; surface.height=360;
+            const generated=surface.captureStream(10);
+            const track=generated.getVideoTracks()[0];tracks.push(track);
+            let request;
+            navigator.mediaDevices.getUserMedia=async constraints=>{request=constraints;return generated;};
+            $('cameraOptions').click();
+            check('Camera settings are opt-in',!cameraCapture && !request && $('cameraPreview').hidden);
+            $('cameraSettingsToggle').click();
+            await until(()=>!cameraPending && !!cameraCapture);
+            const tile=cameraTiles.get('camera:me');
+            check('Camera tile is visible, muted, and does not capture voice',request.audio===false && tile.video.muted &&
+                getComputedStyle(tile.video).visibility==='visible' && $('cameraPreview').srcObject===generated);
+            $('settingsDialog').close();
+            $('camera').click();
+            check('Stopping releases the camera and removes its tile',track.readyState==='ended' && !cameraCapture && !call.tracks.camera && !cameraTiles.size);
+        } finally {navigator.mediaDevices.getUserMedia=originalCapture;stopCamera();}
         context = new AudioContext();
         for (let i = 0; i < 2; i++) {
             const id = (second ? 'restart-' : 'first-') + i;
@@ -127,6 +147,7 @@ async function runUISmoke() {
         await until(() => document.body.classList.contains('mini-mode'));
         const mini = await native.testMini();
         await until(() => innerWidth === mini.bounds.width);
+        report.miniLayout={mini,window:[innerWidth,innerHeight],controls:[...controls].map(el=>el.getBoundingClientRect().toJSON())};
         check('Native floating window is on top and keeps both volume controls visible', mini.active && mini.alwaysOnTop && mini.bounds.width===640 &&
             [...controls].every(el => {const r=el.getBoundingClientRect();return r.width>0&&r.top>=0&&r.bottom<=innerHeight;}));
         await native.window('close');

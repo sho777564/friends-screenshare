@@ -6,6 +6,8 @@ window.addEventListener('message', event => {
     ipcRenderer.postMessage('voice-noise:connect', event.data.id, event.ports);
 });
 contextBridge.exposeInMainWorld('friendsDesktop',{
+    prepareCamera: enabled=>ipcRenderer.invoke('camera:prepare',enabled),
+    onCameraStop: callback=>ipcRenderer.on('camera:stop',()=>callback()),
     voiceNoise: {
         available: () => ipcRenderer.invoke('voice-noise:available'),
         stop: id => ipcRenderer.invoke('voice-noise:stop', id),

@@ -194,13 +194,23 @@ function focusStage(id){
     layoutMedia();
 }
 function layoutMedia(){
+    renderCameras();
     if(!joined || document.body.classList.contains('mini-mode'))return;
     const view=stageView;
     const screens=$('screens');
     const shares=[...cards].filter(([id,item])=>peerState.get(id)?.screen&&!item.watchPaused)
         .map(([id,item])=>[id,item.card]);
     if(display)shares.push(['me',screens.querySelector('.local-card')]);
+    const screenCount=shares.length;
+    for(const [key,item] of cameraTiles)shares.push([key,item.card]);
     const count=shares.length;
+    if(!view.previousScreens && screenCount && cameraTiles.has(view.primary))view.primary=null;
+    if(!screenCount && !view.cameraOnly && cameraTiles.size)view.tiled=true;
+    if(screenCount && view.cameraOnly)view.tiled=false;
+    view.previousScreens=screenCount;
+    view.cameraOnly=!screenCount && cameraTiles.size>0;
+    screens.classList.toggle('many-feeds',count>4);
+    screens.style.setProperty('--feed-rows',String(Math.max(1,count-1)));
     if(!display)view.selfSelected=false;
     if(!shares.some(([id])=>id===view.primary) || (view.primary==='me'&&count>1&&!view.selfSelected))
         view.primary=shares[0]?.[0]||null;
@@ -208,16 +218,17 @@ function layoutMedia(){
     screens.classList.toggle('single-share',count===1);
     screens.dataset.layout=grid?'grid':count>1?'focus':count?'single':'voice';
     screens.dataset.count=count;
-    $('stageContext').textContent=count?(count===1?'屏幕共享':count+' 路共享'):'语音通话';
+    $('stageContext').textContent=screenCount?(screenCount===1?'屏幕共享':screenCount+' 路共享')+(cameraTiles.size?' · '+cameraTiles.size+' 路视频':''):cameraTiles.size?'视频通话':'语音通话';
     $('layoutToggle').hidden=count<2;
     $('layoutToggle').setAttribute('aria-pressed',String(grid));
     $('layoutText').textContent=grid?'主画面':'平铺';
     const local=screens.querySelector('.local-card');
-    for(const card of [local,...[...cards.values()].map(item=>item.card)]){
+    for(const card of [local,...[...cards.values(),...cameraTiles.values()].map(item=>item.card)]){
         const id=shares.find(([,node])=>node===card)?.[0];
         const button=card.querySelector('.focus-tile');
         if(id && button) {
-            const label=id==='me'?'我':cards.get(id).username.textContent;
+            const camera=cameraTiles.get(id);
+            const label=camera?camera.caption.textContent+' · 视频':id==='me'?'我':cards.get(id).username.textContent;
             if(button.dataset.label!==label){
                 button.dataset.label=label;
                 button.setAttribute('aria-label','设为主画面 · '+label);
@@ -226,7 +237,7 @@ function layoutMedia(){
                 caption.textContent=label;
                 button.innerHTML=icon('pin');
                 button.append(caption);
-                if(id!=='me')labelViewTools(cards.get(id),label);
+                if(!camera && id!=='me')labelViewTools(cards.get(id),label);
             }
         }
         card.classList.toggle('on-stage',!!id);

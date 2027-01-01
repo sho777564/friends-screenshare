@@ -123,6 +123,10 @@ app.whenReady().then(async()=>{
     });
     const audioHotkeys=enabled=>{if(localPreview||fileDiagnostics||multiDiagnostics||videoDiagnostics||uiDiagnostics||phoneDiagnostics)return;for(const [key,action] of [['CommandOrControl+Shift+M','mic'],['CommandOrControl+Shift+D','deafen']]){globalShortcut.unregister(key);if(enabled)globalShortcut.register(key,()=>mainWindow?.webContents.send('desktop:shortcut',action));}};
     remoteBridge=require('./remote-ipc.cjs')({ipcMain,guarded,dialog,screen,app,globalShortcut,window:()=>mainWindow,audioHotkeys,recordDiagnostic});
+    let cameraUntil = 0;
+    ipcMain.handle('camera:prepare', guarded((event, enable) => {
+        cameraUntil = enable === true ? Date.now()+10000 : 0;
+    }));
     ses.setPermissionCheckHandler((wc,permission,origin,details)=>{
         if(wc?.id!==mainWindow?.webContents.id || !origin.startsWith(ORIGIN))return false;
         return ['media','display-capture','speaker-selection','clipboard-sanitized-write','fullscreen'].includes(permission);
@@ -130,7 +134,9 @@ app.whenReady().then(async()=>{
     ses.setPermissionRequestHandler((wc,permission,callback,details)=>{
         const own=wc.id===mainWindow?.webContents.id && wc.getURL().startsWith(ORIGIN+'/');
         const camera=permission==='media' && details.mediaTypes?.includes('video');
-        callback(own && !camera && ['media','display-capture','speaker-selection','clipboard-sanitized-write','fullscreen'].includes(permission));
+        const allowedCamera = camera && details.isMainFrame !== false && Date.now() < cameraUntil;
+        if (own && camera) cameraUntil=0;
+        callback(own && (!camera || allowedCamera) && ['media','display-capture','speaker-selection','clipboard-sanitized-write','fullscreen'].includes(permission));
     });
     ses.setDisplayMediaRequestHandler(async(request,callback)=>{
         const chosen=selection; selection=null;
@@ -217,6 +223,8 @@ app.whenReady().then(async()=>{
         if (hideToTray) {
             void remoteBridge.stopAll('window-hidden');
             hiddenByClose = true;
+            cameraUntil=0;
+            mainWindow.webContents.send('camera:stop');
             mainWindow.hide();
             sendViewerWindowState();
         }

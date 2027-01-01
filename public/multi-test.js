@@ -20,7 +20,7 @@ async function run(){const clients=[],managers=[],remotes=[],tracks=[],timers=[]
   if(publicSignal){const room='group-test-'+crypto.randomUUID();for(let i=0;i<4;i++){await clients[i].join(room);await until(()=>clients[i].socket?.connected,'public signaling '+i);ids[i]=clients[i].socket.id;await sleep(250);}}
   else for(let i=0;i<4;i++)for(let j=i+1;j<4;j++){const peers=Object.fromEntries(ids.map((id,k)=>[id,{peer_name:names[k]}]));await clients[j].addPeer({peer_id:ids[i],peers,should_create_offer:false});await clients[i].addPeer({peer_id:ids[j],peers,should_create_offer:true});}
   await until(()=>clients.every(c=>c.peers.size===3&&[...c.peers.values()].every(p=>p.pc.connectionState==='connected'&&p.channel?.readyState==='open'&&p.controlProtocol===2)),'all six links');
-  check('Four clients, six bidirectional WebRTC links, each with three separate media slots',clients.every(c=>[...c.peers.values()].every(p=>p.pc.getTransceivers().length===3)));
+  check('Four clients, six bidirectional WebRTC links, each with four separate media slots',clients.every(c=>[...c.peers.values()].every(p=>p.pc.getTransceivers().length===4)));
   check('Stable participant identities cross the real peer hello handshake', clients.every(c => [...c.peers.values()].every(p => p.identity === clients[ids.indexOf(p.id)].uuid)));
   await until(() => clients.every(c => [...c.peers.values()].every(p => p.tx.screen.sender.getParameters().encodings.every(e => e.maxBitrate === 4000000))), 'four-member sender budget');
   check('Total 12 Mbps video budget divides to 4 Mbps per remote member',clients.every(c=>[...c.peers.values()].every(p=>p.tx.screen.sender.getParameters().encodings.every(e=>e.maxBitrate===4000000))));
@@ -28,6 +28,32 @@ async function run(){const clients=[],managers=[],remotes=[],tracks=[],timers=[]
   const firstCodec = tx => tx.sender.getParameters().codecs[0]?.mimeType.toLowerCase();
   if (canRed) check('Only microphone slots prefer RED across all six links', clients.every(c =>
    [...c.peers.values()].every(p => firstCodec(p.tx.voice) === 'audio/red' && firstCodec(p.tx.sound) === 'audio/opus')));
+  if(!publicSignal){
+   const peers=clients.flatMap(c=>[...c.peers.values()]);
+   check('No camera sent at join, all peers support the isolated fourth slot',peers.every(p=>p.cameraCapable && !p.tx.camera.sender.track));
+   const streams=clients.map(c=>c.tracks.screen.clone());
+   tracks.push(...streams);
+   await Promise.all(clients.map((c,i)=>c.setTrack('camera',streams[i])));
+   await until(async()=> (await Promise.all(clients.map(c=>c.stats()))).flat().every(row=>
+    ['screen','camera'].every(kind=>row.media.some(m=>m.direction==='receive' && m.kind===kind && m.bitrate>0 && m.height>0))
+   ),'independent screen and camera arrive on all twelve paths');
+   check('Four cameras and four screens carry independent frames',peers.every(p=>p.tx.camera.sender.track!==p.tx.screen.sender.track && p.incoming.camera!==p.incoming.screen));
+   const first=clients[0].peers.get(ids[1]), second=clients[0].peers.get(ids[2]);
+   const cap=p=>p.tx.camera.sender.getParameters().encodings[0].maxBitrate;
+   const weak={id:first.id,rttMs:300,availableMbps:.45,media:[]};
+   await clients[0].adaptCameras([weak]);
+   check('Only the weak viewer receives a lower camera ceiling; mic and display keep their budgets',
+    cap(first)===65000 && cap(second)===400000 && first.tx.voice.sender.getParameters().encodings[0].maxBitrate===64000 &&
+    first.tx.screen.sender.getParameters().encodings[0].maxBitrate===4000000);
+   for(let i=0;i<6;i++)await clients[0].adaptCameras([{...weak,rttMs:45,availableMbps:6}]);
+   check('Camera quality returns gradually on recovery',cap(first)===400000);
+   await clients[0].setTrack('camera',null);
+   await clients[0].setTrack('camera',streams[0]);
+   check('Camera restart reuses sender and preserves display',first.tx.camera.sender.track===streams[0] && first.tx.screen.sender.track===clients[0].tracks.screen);
+   await Promise.all(clients.map(c=>c.setTrack('camera',null)));
+   streams.forEach(t=>t.stop());
+   check('Closing all cameras keeps voice and display live',peers.every(p=>!p.tx.camera.sender.track && p.tx.voice.sender.track && p.tx.screen.sender.track));
+  }
   const guarded = clients[0];
   const guardedPeer = guarded.peers.get(ids[1]);
   if (!publicSignal) {
@@ -109,7 +135,7 @@ async function run(){const clients=[],managers=[],remotes=[],tracks=[],timers=[]
   const deadline = Date.now() + 12000;
   let scaled;
   while (Date.now() < deadline) {
-   scaled = [...(await inbound.getStats()).values()].find(r => r.type === 'inbound-rtp' && r.kind === 'video' && r.frameHeight > 0 && r.frameHeight <= 270);
+   scaled = [...(await inbound.getStats()).values()].find(r => r.type === 'inbound-rtp' && r.kind === 'video' && r.mid === '2' && r.frameHeight > 0 && r.frameHeight <= 270);
    if (scaled) break;
    await sleep(100);
   }
@@ -157,7 +183,7 @@ async function run(){const clients=[],managers=[],remotes=[],tracks=[],timers=[]
    if (['video/VP8','video/H264','video/ulpfec','video/red','video/rtx'].every(v=>codecs.includes(v))) {
     const decoding = async type => {
      const stats=await inbound.getStats();
-     return [...stats.values()].some(r=>r.type==='inbound-rtp' && r.kind==='video' &&
+     return [...stats.values()].some(r=>r.type==='inbound-rtp' && r.kind==='video' && r.mid==='2' &&
         stats.get(r.codecId)?.mimeType===type && r.framesDecoded>0);
     };
     guardedPeer.videoBudget=new FriendsMedia.VideoBudget();
@@ -177,7 +203,7 @@ async function run(){const clients=[],managers=[],remotes=[],tracks=[],timers=[]
   }
   const countDecoded = async pc => {
    const inbound = [...(await pc.getStats()).values()].filter(report => report.type === 'inbound-rtp');
-   return { frames: inbound.find(report => report.kind === 'video')?.framesDecoded || 0,
+   return { frames: inbound.find(report => report.kind === 'video' && report.mid === '2')?.framesDecoded || 0,
     audio: inbound.filter(report => report.kind === 'audio').map(report => report.bytesReceived) };
   };
   const otherViewer = clients[2].peers.get(ids[0]).pc;

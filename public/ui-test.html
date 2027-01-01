@@ -7,6 +7,7 @@
     <link rel="stylesheet" href="style.css">
     <link rel="stylesheet" href="update.css">
     <link rel="stylesheet" href="stage.css">
+    <link rel="stylesheet" href="camera.css">
   </head>
   <body>
     <div class="titlebar">
@@ -155,6 +156,10 @@
             </div>
             <div class="control-item">
               <button id="deafen" class="round" title="耳机静音" data-icon="headphones"></button>
+            </div>
+            <div class="control-item camera-controls">
+              <button id="camera" class="round" title="开启摄像头" aria-label="开启摄像头" aria-pressed="false" data-icon="cameraOff" disabled></button>
+              <button id="cameraOptions" title="摄像头设置" aria-label="摄像头设置" data-icon="chevronDown"></button>
             </div>
             <span class="control-separator"></span>
             <div class="control-item">
@@ -308,6 +313,7 @@
       <nav class="settings-nav" aria-label="设置分类">
         <h3>设置</h3>
         <button class="selected" data-tab="audio"><span data-icon="headphones"></span>语音与音量</button>
+        <button data-tab="camera"><span data-icon="camera"></span>摄像头</button>
         <button data-tab="video"><span data-icon="screen"></span>屏幕共享</button>
         <button data-tab="shortcuts"><span data-icon="keyboard"></span>快捷键</button>
         <button data-tab="about"><span data-icon="info"></span>关于与更新</button>
@@ -384,6 +390,25 @@
             <span>始终关闭</span>
             <p>没有媒体音量衰减或侧链压缩，麦克风处理不会改变共享声音。</p>
           </div>
+        </section>
+        <section data-settings="camera" hidden>
+          <h2>摄像头</h2>
+          <p class="muted" id="cameraStatus" role="status"></p>
+          <div id="cameraPreviewBox">
+            <video id="cameraPreview" autoplay muted playsinline hidden></video>
+            <span id="cameraPlaceholder" data-icon="cameraOff"></span>
+          </div>
+          <div class="settings-grid">
+            <label>摄像头<select id="cameraDevice"><option value="">系统默认摄像头</option></select></label>
+            <label>最高画质<select id="cameraQuality">
+              <option value="360">360p · 省流量</option>
+              <option value="720" selected>720p · 推荐</option>
+              <option value="1080">1080p · 高清</option>
+            </select></label>
+          </div>
+          <label class="switch-label"><input type="checkbox" id="cameraMirror" checked>镜像我的预览</label>
+          <p class="hint">镜像仅对自己可见。共享屏幕或网络拥堵时，自动降低摄像头画质，优先保证通话和共享。</p>
+          <button class="secondary" id="cameraSettingsToggle" disabled>开启摄像头</button>
         </section>
         <section data-settings="video" hidden>
           <h2>屏幕共享</h2>
@@ -593,6 +618,7 @@
     <script src="share-log.js"></script>
     <script src="peer-audio.js"></script><script src="preferences.js"></script>
     <script src="diagnostics.js"></script>
+    <script src="camera-ui.js"></script>
     <script src="stage-ui.js"></script>
     <script src="app.js"></script>
     <script src="room-chat.js"></script><script src="chat-images.js"></script>

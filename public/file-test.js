@@ -14,7 +14,11 @@ async function run(){const clients=[],managers=[],tracks=[],remoteClients=[];let
         const ma=new FriendsFiles.Transfers(a,io,{rate:()=>4*1024*1024}),mb=new FriendsFiles.Transfers(b,io,{rate:()=>4*1024*1024});managers.push(ma,mb);
         await b.addPeer({peer_id:'a',should_create_offer:false});await a.addPeer({peer_id:'b',should_create_offer:true});
         await until(()=>a.peers.get('b')?.pc.connectionState==='connected'&&b.peers.get('a')?.pc.connectionState==='connected','connect');
-        check('Actual native WebRTC connected with three media slots',a.peers.get('b').pc.getTransceivers().length===3);
+        check('Actual native WebRTC connected with four media slots',a.peers.get('b').pc.getTransceivers().length===4);
+        await until(()=>a.peers.get('b').cameraCapable,'camera negotiation');
+        const camera=stream.getVideoTracks()[0].clone();
+        tracks.push(camera);
+        await a.setTrack('camera',camera);
         const before=await b.peers.get('a').pc.getStats();let chat='';b.addEventListener('data',e=>{if(e.detail.data.type==='chat')chat=e.detail.data.text;});
         let mode='accept';mb.addEventListener('update',e=>{const t=e.detail;if(t.status==='offered'){if(mode==='decline')mb.cancel(t.id);else mb.accept(t.id);}});ma.addEventListener('update',e=>{if(e.detail.direction==='receive'&&e.detail.status==='offered')ma.accept(e.detail.id);});
         const fixtureA=await io.fixture(4*1024*1024+9),fixtureB=await io.fixture(2*1024*1024+7);
@@ -23,7 +27,7 @@ async function run(){const clients=[],managers=[],tracks=[],remoteClients=[];let
         await until(()=>outA.terminal&&outB.terminal,'bidirectional complete',45000);
         check('Bidirectional streaming file transfers complete with SHA256',outA.status==='complete'&&outB.status==='complete'&&outA.digest===fixtureA.sha256&&outB.digest===fixtureB.sha256,{bytes:[outA.size,outB.size]});
         check('Chat continues during file transfer',chat==='chat while transferring');
-        const after=await b.peers.get('a').pc.getStats();const rx=[...after.values()].filter(r=>r.type==='inbound-rtp');check('Both audio tracks and video continue receiving RTP during files',rx.length===3&&rx.every(r=>(r.bytesReceived||0)>(before.get(r.id)?.bytesReceived||0)));
+        const after=await b.peers.get('a').pc.getStats();const rx=[...after.values()].filter(r=>r.type==='inbound-rtp');check('Voice, shared audio, display and camera all carry RTP during files',rx.length===4 && new Set(rx.map(r=>r.mid)).size===4 && rx.every(r=>(r.bytesReceived||0)>(before.get(r.id)?.bytesReceived||0)));
         const simulatedInputs=[];const fakeNative={onEvent(){},grant:async()=>({token:crypto.randomUUID()}),input:async(token,seq,input)=>{if(input.type!=='ping')simulatedInputs.push(input);return true;},stop:async()=>{}};
         const ra=new FriendsRemote.Remote(a,fakeNative),rb=new FriendsRemote.Remote(b,fakeNative);remoteClients.push(ra,rb);
         ra.request('b');await until(()=>!!rb.pending,'control request');check('P2P control request does not inject anything before approval',simulatedInputs.length===0);rb.deny();await until(()=>!ra.requested,'control declined');check('P2P control decline leaves both endpoints without control',!ra.control&&!rb.host);

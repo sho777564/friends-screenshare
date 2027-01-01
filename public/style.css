@@ -2268,7 +2268,7 @@ progress::-webkit-progress-value {
     max-height:38%
   }
 }
-.media-card:not(.has-screen):not(.local-card) .video-area video {
+.media-card:not(.has-screen):not(.local-card):not(.camera-card) .video-area video {
   visibility:hidden
 }
 .member-empty {

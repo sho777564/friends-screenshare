@@ -79,7 +79,7 @@ document.getElementById('run').onclick = async () => {
             await clients[i].setTrack('screen', pending[i].video.stream.getVideoTracks()[0], pending[i].video.stream);
         }
         await until(() => received.every(r => FriendsMedia.KINDS.every(k => r.has(k))), '没有收到全部独立音轨／视频轨');
-        check('Two independent audio tracks plus video in each direction', received.every(r => r.size === 3));
+        check('Two audio slots, screen and camera in each direction', received.every(r => r.size === 4));
         await until(()=>clients.every(c=>[...c.peers.values()].every(p=>p.channel?.readyState==='open')),'文字聊天通道未连接');
         let chat=null;clients[1].addEventListener('data',event=>{if(event.detail.data.type==='chat')chat=event.detail.data.text;});
         clients[0].sendData({type:'chat',text:'Synthetic chat verification'});
@@ -114,7 +114,7 @@ document.getElementById('run').onclick = async () => {
         await clients[0].setTrack('sound', resources[1].stream.getAudioTracks()[0], resources[1].stream);
         await wait(2000);
         const restarted = await clients[1].stats();
-        check('Restarting share reuses three slots without duplicate audio', p.pc.getTransceivers().length === 3 && restarted[0].media.some(m => m.direction === 'receive' && m.kind === 'sound' && m.bitrate > 0));
+        check('Restarting share reuses four slots without duplicate audio', p.pc.getTransceivers().length === 4 && restarted[0].media.some(m => m.direction === 'receive' && m.kind === 'sound' && m.bitrate > 0));
         await clients[0].updateQuality({ width: 1280, height: 720, fps: 30, bitrate: 6 });
         check('Quality change updates the existing sender', p.tx.screen.sender.getParameters().encodings[0].maxBitrate === 6000000 && p.tx.screen.sender.getParameters().encodings[0].maxFramerate === 30);
         check('No media or negotiation errors', report.errors.length === 0, { errors: report.errors });

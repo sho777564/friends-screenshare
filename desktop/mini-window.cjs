@@ -13,7 +13,9 @@ module.exports = function miniWindow(window, screen) {
             const height = Math.min(520, area.height);
             win.setMinimumSize(420, 360);
             win.setBounds({ x: area.x + area.width - width - 16, y: area.y + area.height - height - 16, width, height });
-            win.setAlwaysOnTop(true, 'floating');
+            // The bundled Windows runtime reports a non-topmost window at
+            // 'floating'. Use the native topmost flag at normal window level.
+            win.setAlwaysOnTop(true, process.platform === 'win32' ? 'normal' : 'floating');
         } else if (!enabled && previous) {
             const saved = previous;
             previous = null;
