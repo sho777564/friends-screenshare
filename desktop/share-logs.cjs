@@ -8,7 +8,7 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{1
 const CONNECTION_STATES = ['new', 'connecting', 'checking', 'connected', 'completed', 'disconnected', 'failed', 'closed', 'recovering', 'route-probe'];
 const SIGNAL_STATES = ['connected', 'disconnected', 'error'];
 const END_REASONS = ['stopped', 'empty-room', 'source-ended', 'source-changed', 'peer-left', 'room-left', 'navigation', 'renderer-exit', 'window-closed', 'app-quit'];
-const METRICS = ['width', 'height', 'fps', 'bitrate', 'encoderTargetBps', 'loss', 'remoteLoss', 'jitterMs', 'captureFps', 'captureWidth', 'captureHeight', 'encodeMs', 'decodeMs', 'jitterBufferMs', 'freezeCount', 'freezeMs', 'droppedFrames', 'concealedSamples', 'concealedPct', 'intervalPackets', 'nack', 'retransmitted', 'fecReceived'];
+const METRICS = ['width', 'height', 'fps', 'bitrate', 'encoderTargetBps', 'loss', 'remoteLoss', 'jitterMs', 'captureFps', 'captureWidth', 'captureHeight', 'encodeMs', 'decodeMs', 'jitterBufferMs', 'freezeCount', 'freezeMs', 'droppedFrames', 'concealedSamples', 'concealedPct', 'intervalPackets', 'nack', 'retransmitted', 'fecReceived', 'windowLoss'];
 
 function numbers(source, keys) {
     const result = {};
@@ -70,7 +70,7 @@ function peer(source) {
         repairRequested:typeof source.repairRequested==='boolean' ? source.repairRequested : undefined,
         videoViewers: bounded(source.videoViewers, 0, 3),
         ...numbers(source, ['deliveredFps', 'deliveredHeight', 'deliveredLoss', 'deliveredFreezeMs']),
-        videoBudgetReason: oneOf(source.videoBudgetReason, ['starting', 'stable', 'delay', 'loss', 'bandwidth', 'recovering', 'probing', 'paused', 'shared', 'manual']),
+        videoBudgetReason: oneOf(source.videoBudgetReason, ['starting', 'stable', 'delay', 'loss', 'bandwidth', 'recovering', 'probing', 'paused', 'shared', 'manual', 'long-loss']),
         media: Array.isArray(source.media) ? source.media.slice(0, 8).map(media).filter(Boolean) : [],
     };
 }

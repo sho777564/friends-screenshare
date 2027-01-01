@@ -59,7 +59,7 @@
         { bitrate: 150_000, height: 270, fps: 20 },
         { bitrate: 0, height: 180, fps: 15 },
     ];
-    function videoProfile(quality, bitrate, capture = {}) {
+    function videoProfile(quality, bitrate, capture = {}, protectDetail = false) {
         const width = capture.width || quality.width;
         const height = capture.height || quality.height;
         const fps = Math.min(quality.fps, capture.frameRate || quality.fps);
@@ -68,7 +68,9 @@
             return { width, height, fps: videoFrameTarget(full, bitrate), scale: 1, degradation: degradationFor(quality.mode) };
         }
         let profile = limitedVideoProfiles.find(level => bitrate >= level.bitrate);
-        if (quality.mode === 'detail' && bitrate >= 150_000) {
+        if (protectDetail) {
+            profile = {height: bitrate >= 150_000 ? 360 : 270, fps:15};
+        } else if (quality.mode === 'detail' && bitrate >= 150_000) {
             const larger = limitedVideoProfiles[Math.max(0, limitedVideoProfiles.indexOf(profile) - 1)];
             profile = { height: larger.height, fps: Math.min(20, profile.fps) };
         }
@@ -78,7 +80,7 @@
             height: Math.floor(height / scale / 2) * 2,
             fps: Math.min(fps, profile.fps),
             scale,
-            degradation: degradationFor(quality.mode === 'detail' ? 'detail' : 'motion'),
+            degradation: degradationFor(protectDetail || quality.mode === 'detail' ? 'detail' : 'motion'),
         };
     }
     function deliveryWindow(rows) {
@@ -203,6 +205,21 @@
                     target = next;
                     this.lastStep = this.lastIncrease = now;
                     this.reason = 'recovering';
+                }
+            }
+            // On a consistently long link, repeated multiplicative cuts can pin
+            // the encoder at 50 kbps forever. Only use verified spare room and
+            // three consecutive damaged video reports, never audio loss alone.
+            if (sample.longLoss >= 3 && sample.remoteLoss < 25 && !delayed &&
+                recent.length === 3 && rtt >= 210 && rtt <= baseline + 55) {
+                const room = Math.floor((recent[0]*.8 - this.audioReserve)/1.25);
+                const increase = now-this.lastStep >= 4000 && sample.sentVideoBps > 0 && sample.sentVideoBps < room;
+                const step = increase ? Math.max(150000,current*1.4) : current;
+                const floorRate = Math.min(room,step,maximum,390000);
+                if (floorRate >= target) {
+                    if (floorRate > current) this.lastStep = now;
+                    target = floorRate;
+                    this.reason = 'long-loss';
                 }
             }
             if (this.probeBps > target) this.reason = 'probing';
@@ -586,7 +603,10 @@
             const ceiling = allocated || estimate;
             const bitrate = Math.min(estimate, ceiling);
             const capture = this.tracks.screen?.getSettings() || {};
-            const profile = videoProfile(quality, bitrate, capture);
+            // Spend the same budget on a more legible frame at 15 fps.
+            const detail = p.sendPolicy?.rescue && quality.adaptive && quality.mode === 'balanced' &&
+                bitrate >= 120_000 && bitrate < 390_000;
+            const profile = videoProfile(quality, bitrate, capture, detail);
             const recovery = p.videoRecovery;
             if (recovery && quality.adaptive && quality.mode !== 'detail') {
                 profile.fps = Math.min(30, profile.fps);
@@ -619,13 +639,14 @@
             }
             const video = sample.media.find(m => m.kind === 'screen' && m.direction === 'receive');
             const playback = p.playback ||= new protection.Playback();
-            sample.playoutTargetMs = playback.observe(p.tx, video, now, withSound);
+            sample.playoutTargetMs = playback.observe(p.tx, video, now, withSound, sample.rttMs);
         }
         async checkScreenRoute(p, sample, now = Date.now(), watching = true) {
             const screen = sample.media.find(m => m.kind === 'screen' && m.direction === 'receive');
-            const point = watching && screen?.lossMeasured && screen.bitrate > 0 &&
-                (screen.intervalPackets === undefined || screen.intervalPackets >= 30) &&
-                { at:now, fps:screen.fps, freezeMs:screen.freezeMs, loss:screen.loss };
+            const loss = screen?.windowLoss ?? (screen?.intervalPackets === undefined ||
+                screen.intervalPackets >= 30 ? screen?.loss : undefined);
+            const point = watching && screen?.lossMeasured && screen.bitrate > 0 && Number.isFinite(loss) &&
+                { at:now, fps:screen.fps, freezeMs:screen.freezeMs, loss };
             if (p.routeReview) {
                 const review = p.routeReview;
                 if (watching && point && now - review.started <= 22000) review.rows.push(point);
@@ -659,9 +680,9 @@
             // A low ping can coexist with severe loss. A frozen frame alone can
             // also be a static desktop or local decoder pressure, so require
             // independent evidence of a network problem for this path.
-            const stalled = screen.freezeMs >= 400 && (screen.loss >= 2 || screen.jitterMs >= 60);
-            const severeLoss = screen.loss >= 5 &&
-                (sample.rttMs >= 250 || screen.loss >= 8 || screen.freezeMs >= 150 ||
+            const stalled = screen.freezeMs >= 400 && (loss >= 2 || screen.jitterMs >= 60);
+            const severeLoss = loss >= 5 &&
+                (sample.rttMs >= 250 || loss >= 8 || screen.freezeMs >= 150 ||
                     (Number.isFinite(screen.fps) && screen.fps < 15));
             history.push({ ...point, bad: stalled || severeLoss });
             if (history.length > count) history.shift();
@@ -740,20 +761,22 @@
                 const feedback = now - p.delivered?.at < 5500 && p.delivered !== p.lastDelivery ? p.delivered : null;
                 const policy = p.sendPolicy ||= new protection.SendPolicy();
                 const videoLoss = feedback?.loss ?? (outgoing.remoteLossFresh ? outgoing.remoteLoss : undefined);
-                policy.observe({now, mbps:sample.availableMbps, rtt:sample.rttMs, loss:videoLoss,
-                    outgoing, auto:this.quality.codec === 'auto', sound:this.tracks.sound?.enabled});
-                const soundLimit = p.soundRejected ? SOUND_BITRATE : policy.sound;
                 // The original voice sender stays active during alternate-route monitoring.
                 // RED can roughly double the Opus payload. Account for measured bytes
                 // without charging peers using ordinary Opus for a second copy.
                 const voiceRate = sample.primaryVoiceBps ?? sent.find(m => m.kind === 'voice')?.bitrate;
                 const voiceReserve = Number.isFinite(voiceRate) ? Math.min(144_000, Math.max(VOICE_BITRATE, voiceRate)) : VOICE_BITRATE;
+                policy.observe({now, mbps:sample.availableMbps, rtt:sample.rttMs, loss:videoLoss, feedback,
+                    voiceReserve:this.tracks.voice?.enabled ? voiceReserve : 0,
+                    outgoing, auto:this.quality.codec === 'auto', sound:this.tracks.sound?.enabled});
+                const soundLimit = p.soundRejected ? SOUND_BITRATE : policy.sound;
                 const audioReserve = (this.tracks.voice?.enabled ? voiceReserve : 0)
                     + (this.tracks.sound?.enabled ? Math.min(soundLimit, Math.max(128_000, soundRate * 1.15)) : 0);
                 const remoteLoss = Math.max(feedback?.loss ?? 0, ...sent.map(m =>
                     m.remoteLossFresh && Number.isFinite(m.remoteLoss) && !(sample.voiceRoute && m.kind === 'voice') ? m.remoteLoss : 0));
                 const deliveryStable = p.videoRecovery?.good >= 2 && remoteLoss < 2 && this.quality.mode !== 'detail';
                 p.videoBudget.update({ ...sample, allocatedBps, remoteLoss, audioReserve, deliveryStable,
+                    longLoss: policy.longLoss,
                     receiverProgress: feedback?.fps > 0 && feedback.freezeMs < 150,
                     sentVideoBps: outgoing.bitrate }, maximum, now);
                 observations.set(p, { outgoing, remoteLoss });
@@ -808,6 +831,7 @@
                     screenFeedback: 1, participants: MAX_PARTICIPANTS, control: 2, chatImage: 1, friendRequests: 1,
                     lanSummary: this.networkHealth?.probe ? 1 : 0,
                     voiceRoute: this.voiceRoutes ? 1 : 0, voiceRouteSignal: this.voiceRoutes ? 2 : 0,
+                    voiceRouteRelief: this.voiceRoutes ? 1 : 0,
                 }));
                 this.emit('dataready', { id: p.id });
             };
@@ -827,6 +851,7 @@
                     p.lanCapable = data.lanSummary === 1;
                     p.voiceRouteCapable = data.voiceRoute === 1;
                     p.voiceRouteSignal ||= data.voiceRouteSignal === 2;
+                    p.voiceRouteRelief = data.voiceRouteRelief === 1;
                     // Older clients provide their room identity only over the data channel.
                     p.identity ||= stableIdentity(data.identity);
                     if (p.identity && !this.keepLatestPeer(p)) return;

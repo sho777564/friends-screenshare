@@ -24,6 +24,21 @@
         && Math.max(local.loss, remote.loss) <= 3
         && primary.loss - local.loss >= 4
         && Math.max(local.rtt, remote.rtt) <= (emergency && primary.loss >= severeLoss ? emergencyRtt : normalRtt(primary));
+    // Long, one-sided loss: a route can halve the damage even if neither
+    // path meets the clean-route threshold. Keep the reverse leg clean.
+    const relief = (primary, local, remote) => validResult(primary) && validResult(local) && validResult(remote)
+        && primary.rtt >= 210 && primary.loss >= 14 && local.loss <= 9
+        && local.loss * 2 <= primary.loss && remote.loss <= 3
+        && Math.max(local.rtt, remote.rtt) <= Math.min(320, primary.rtt);
+    function acceptsRoute(peer, job, message) {
+        if (message.relief) {
+            // local/remote are reversed at the answering endpoint.
+            return !!peer.voiceRouteRelief && relief(message.relief, job.remoteResult, job.localResult);
+        }
+        return validResult(job.localResult) && validResult(job.remoteResult)
+            && Math.max(job.localResult.loss,job.remoteResult.loss) <= 3
+            && Math.max(job.localResult.rtt,job.remoteResult.rtt) <= (peer.voiceRouteSignal && message.emergency === true ? emergencyRtt : 220);
+    }
     const recoveryMode = mode => mode === 'relay' ? 'direct' : 'relay';
     const validSdp = (sdp, type) => typeof sdp === 'string' && sdp.length < 9250
         && sdp.startsWith('v=0') && sdp.split(/\r?\n/).filter(line => line.startsWith('m='))
@@ -122,7 +137,10 @@
             if (samples.length && now - samples.at(-1).at > 5000) samples.length = 0;
             const delayLimit = job.emergency ? Math.max(280, (job.localResult?.rtt ?? 0) + 60) : 280;
             const delayRaised = Number.isFinite(alternative.rttMs) && alternative.rttMs >= Math.max(delayLimit, primary.rttMs + 120);
-            samples.push({ at:now, worse:delayRaised || backupLoss >= 6 && backupLoss >= originalLoss - 2 });
+            const noBenefit = job.relief && (job.initiator
+                ? backupLoss > 9 || backupLoss >= 3 && backupLoss > originalLoss * .75
+                : backupLoss > 3 && backupLoss > originalLoss + 2);
+            samples.push({ at:now, worse:delayRaised || noBenefit || backupLoss >= 6 && backupLoss >= originalLoss - 2 });
             if (samples.length > 5) samples.shift();
             if (samples.length < 5 || now - samples[0].at < 6500 || samples.filter(row => row.worse).length < 4) return true;
             this.end(peer, 'returned', true, true, 'quality-degraded');
@@ -284,10 +302,10 @@
                     job.remoteResult = message.result;
                     await this.decide(peer, job);
                 } else if (message.action === 'activate' && !job.initiator && !job.active && !job.activationPending
-                    && job.localResult && job.remoteResult && Math.max(job.localResult.loss,job.remoteResult.loss) <= 3
-                    && Math.max(job.localResult.rtt,job.remoteResult.rtt) <= (peer.voiceRouteSignal && message.emergency === true ? emergencyRtt : 220)) {
+                    && acceptsRoute(peer, job, message)) {
                     job.activationPending = true;
-                    job.emergency = peer.voiceRouteSignal && message.emergency === true;
+                    job.relief = !!message.relief;
+                    job.emergency = job.relief || peer.voiceRouteSignal && message.emergency === true;
                     job.stage = 'activating';
                     await this.sendVoice(peer, job);
                     if (!this.current(peer, job)) return;
@@ -310,17 +328,21 @@
             if (!fresh) { this.end(peer, 'unchanged', true, true, 'primary-recovered'); return; }
             const primary = { loss:median(windows.map(row => row.loss)), rtt:median(windows.map(row => row.rtt)) };
             const emergency = peer.voiceRouteSignal && primary.loss >= severeLoss;
-            if (!improved(primary, job.localResult, job.remoteResult, emergency)) {
+            const clean = improved(primary, job.localResult, job.remoteResult, emergency);
+            const useRelief = !clean && peer.voiceRouteRelief && relief(primary, job.localResult, job.remoteResult);
+            if (!clean && !useRelief) {
                 const lossTooHigh = Math.max(job.localResult.loss, job.remoteResult.loss) > 3 || primary.loss - job.localResult.loss < 4;
                 this.failed(peer, job, lossTooHigh ? 'loss-too-high' : 'delay-too-high');
                 return;
             }
             job.activationPending = true;
-            job.emergency = emergency;
+            job.relief = !!useRelief;
+            job.emergency = job.relief || emergency;
             job.stage = 'activating';
             await this.sendVoice(peer, job);
             if (!this.current(peer, job)) return;
-            if (!job.input || !this.send(peer, job, 'activate', emergency ? { emergency:true } : {})) {
+            const options = useRelief ? { relief:primary } : emergency ? { emergency:true } : {};
+            if (!job.input || !this.send(peer, job, 'activate', options)) {
                 this.failed(peer, job, job.input ? 'signal-unavailable' : 'no-audio-track');
             }
         }

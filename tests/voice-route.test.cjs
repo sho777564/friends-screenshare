@@ -124,3 +124,42 @@ test('voice negotiation bypasses the primary media queue and retains the old dat
     await call.receiveDescription({ ...outgoing[0].data });
     assert.equal(incoming.length, 1);
 });
+
+test('long-distance voice relief halves one-way loss, validates both sides and rolls back a bad trial',async()=>{
+    const id='12345678-1234-4234-8234-123456789abc';
+    function side(initiator,localResult,remoteResult,capable=true,loss=16){
+        const sent=[],played=[];
+        const job={id,initiator,localResult,remoteResult,input:{},pc:{connectionState:'connected',close(){}}};
+        const peer={id:'p',voiceRouteCapable:true,voiceRouteSignal:true,voiceRouteRelief:capable,
+            incoming:{voice:{}},voiceRoute:job,voiceLossWindows:[4000,2000,0].map(ms=>({at:Date.now()-ms,loss,rtt:299}))};
+        const routes=new VoiceRoutes({peers:new Map([[peer.id,peer]]),emit(){},
+            sendPeerData(_,msg){sent.push(msg);return true;},emitVoiceTrack(_,track){played.push(track);}},()=>[]);
+        routes.sendVoice=async()=>{};
+        return {routes,peer,job,sent,played};
+    }
+    const weak={loss:6.25,rtt:274}, clean={loss:0,rtt:274};
+    for(const args of [[weak,clean,false],[weak,clean,true,12],[{loss:8.75,rtt:262},clean],
+            [{loss:10,rtt:235},clean,true,24],[weak,{loss:4,rtt:274}],[{loss:4,rtt:320},clean]]){
+        const t=side(true,...args);
+        await t.routes.decide(t.peer,t.job);
+        assert.equal(t.sent.at(-1).action,'end');
+        assert.equal(t.played.length,0);
+    }
+    const a=side(true,weak,clean), b=side(false,clean,weak);
+    await a.routes.decide(a.peer,a.job);
+    const request=a.sent.at(-1);
+    assert.deepEqual(request.relief,{loss:16,rtt:299});
+    await b.routes.receive(b.peer,{...request,relief:{loss:4,rtt:299}});
+    assert.equal(b.played.length,0);
+    await b.routes.receive(b.peer,request);
+    assert.equal(b.sent.at(-1).action,'activated');
+    await a.routes.receive(a.peer,b.sent.at(-1));
+    assert.ok(a.job.active && b.job.active);
+    for(const t of [a,b]){
+        assert.equal(t.played[0],t.job.input);
+        const start=t.job.activatedAt+5000;
+        for(let i=0;i<5;i++)t.routes.reviewActive(t.peer,t.job,sample(t===a?13:5,274),sample(t===a?16:0,299),start+i*2000);
+        assert.equal(t.peer.voiceRoute,null);
+        assert.equal(t.played.at(-1),t.peer.incoming.voice);
+    }
+});

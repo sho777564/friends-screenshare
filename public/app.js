@@ -1134,7 +1134,7 @@ setInterval(async()=>{
             if (peer.screenFeedback && video?.bitrate > 0 && Number.isFinite(video.fps)) {
                 call.sendPeerData(peer.id, {
                     type:'screen-feedback', fps:video.fps, height:Math.min(video.width, video.height),
-                    loss:video.lossMeasured && video.intervalPackets >= 30 ? video.loss : undefined,
+                    loss:video.windowLoss ?? (video.lossMeasured && video.intervalPackets >= 30 ? video.loss : undefined),
                     freezeMs:video.freezeMs,
                 });
             }
@@ -1198,7 +1198,7 @@ function renderStatsDetails(peers) {
             const fresh = !incoming && m.kind === 'screen' && live?.remoteVideoEnabled !== false &&
                 !shareHold && Date.now() - delivered?.at < 5500;
             const loss = fresh && Number.isFinite(delivered.loss) ? delivered.loss :
-                incoming && m.lossMeasured ? m.loss : m.remoteLossFresh ? m.remoteLoss : null;
+                incoming && m.lossMeasured ? (m.windowLoss ?? m.loss) : m.remoteLossFresh ? m.remoteLoss : null;
             let status = Number.isFinite(loss) ? (loss >= 5 ? '丢包严重' : loss >= 2 ? '波动' : '良好') : '等待质量反馈';
             if (incoming && m.kind === 'screen' && m.freezeMs >= 400) status = '卡顿';
             if (m.kind === 'screen') {
@@ -1223,12 +1223,16 @@ function renderStatsDetails(peers) {
             if (before && after) line('接收帧率 '+fmt(before.fps,1)+' → '+fmt(after.fps,1)+' fps · 丢包 '+fmt(before.loss,1)+' → '+fmt(after.loss,1)+'% · 每次采样冻结 '+fmt(before.freezeMs)+' → '+fmt(after.freezeMs)+' ms');
         }
         if(display && !shareHold && live?.remoteVideoEnabled !== false){
-            const budget = {shared:'多人分配', bandwidth:'上行不足', delay:'延迟升高', loss:'丢包降速',
+            const budget = {'long-loss':'高延迟丢包保护',shared:'多人分配', bandwidth:'上行不足', delay:'延迟升高', loss:'丢包降速',
                 recovering:'逐步恢复', probing:'尝试提速', manual:'手动设置'};
             const reason = budget[peer.videoBudgetReason];
-            line('这一路估计上行 '+fmt(peer.availableMbps,2)+' Mbps'
+            line('本机发给'+participant+' · 估计上行 '+fmt(peer.availableMbps,2)+' Mbps'
                 +(peer.videoTargetFps?' · 视频目标 '+peer.videoTargetWidth+'×'+peer.videoTargetHeight+' / '+peer.videoTargetFps+' 帧 · 视频上限 '+fmt(peer.videoCeilingMbps,2)+' Mbps':'')
                 +(reason?' · '+reason:''));
+        }
+        const receivedScreen = peer.media.find(m=>m.kind==='screen' && m.direction==='receive');
+        if (receivedScreen?.bitrate > 0 && receivedScreen.windowLoss >= 5 && peer.rttMs >= 210) {
+            line('收到'+participant+'的画面 · 延迟高且当前丢包偏高，重传可能赶不上播放');
         }
         if (peer.playoutTargetMs) {
             const buffer = peer.media.find(m => m.kind==='screen' && m.direction==='receive')?.jitterBufferMs;

@@ -23,7 +23,7 @@ test('a share log persists ordered events with only anonymous, allowlisted field
             remoteLan:{kind:'wifi',bars:2,count:9,missed:2,ms:10,peak:35,ssid:secret},
             playoutTargetMs:200, soundLimitKbps:96, repairRequested:true,
             videoViewers:2, videoBudgetReason:'shared', deliveredFps:29.6, deliveredLoss:7, deliveredHeight:540, deliveredFreezeMs:560,
-            media: [{ kind: 'screen', direction: 'receive', fps: 59, jitterBufferMs: 38, retransmitted:18, nack:6, fecReceived:4, codec: 'video/H264', fmtp: secret }] }] }]),
+            media: [{ kind: 'screen', direction: 'receive', fps: 59, windowLoss:12.3, jitterBufferMs: 38, retransmitted:18, nack:6, fecReceived:4, codec: 'video/H264', fmtp: secret }] }] }]),
         logs.write([{ type: 'mark', id, message: secret }]),
         logs.write([{type:'watch',id,peer:1,reason:'minimized'}, {type:'watch',id,peer:1,reason:'watching'},
             {type:'route-result',id,peer:1,status:'poor',before:{fps:6,loss:12,name:secret},after:{fps:5,loss:10}}]),
@@ -41,6 +41,7 @@ test('a share log persists ordered events with only anonymous, allowlisted field
     assert.deepEqual([sample.playoutTargetMs,sample.soundLimitKbps,sample.repairRequested],[200,96,true]);
     assert.deepEqual([video.retransmitted,video.nack,video.fecReceived],[18,6,4]);
     assert.equal(entries[1].peers[0].rttMs, 42);
+    assert.equal(entries[1].peers[0].media[0].windowLoss,12.3);
     assert.deepEqual(entries[1].peers[0].remoteLan,{kind:'wifi',bars:2,count:9,missed:2,ms:10,peak:35});
     const {videoViewers,videoBudgetReason,deliveredFps,deliveredLoss,deliveredHeight,deliveredFreezeMs}=entries[1].peers[0];
     assert.deepEqual([videoViewers,videoBudgetReason,deliveredFps,deliveredLoss,deliveredHeight,deliveredFreezeMs],

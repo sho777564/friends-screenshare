@@ -113,3 +113,107 @@ test('a starved screen can recover with fresh receiver progress and jittery RTT,
         assert.equal(b.bps,Object.keys(opt).length?50000:150000);
     }
 });
+
+test('small video samples use packet weights and expire, without delaying the microphone',()=>{
+    const play=new Playback(), tx=receivers();
+    let now=0;
+    function tick(intervalPackets,loss,more={}){
+        const v={...video,intervalPackets,loss,...more};
+        const target=play.observe(tx,v,now+=2000,true,299);
+        return [v.windowLoss,target];
+    }
+    assert.deepEqual(tick(6,50),[undefined,null]);
+    assert.deepEqual(tick(24,0),[10,null]);
+    assert.deepEqual(tick(10,10),[10,400]);
+    assert.equal(tx.voice.receiver.jitterBufferTarget,null);
+    assert.equal(tx.sound.receiver.jitterBufferTarget,400);
+    assert.deepEqual(tick(1,0,{lossMeasured:false}),[undefined,400]);
+    assert.deepEqual(tick(1,0),[100/35,400]);
+    now+=8000;
+    assert.deepEqual(tick(22,0),[undefined,null]);
+    for(let i=0;i<5;i++)assert.deepEqual(tick(120,0,{freezeMs:700}),[0,null]);
+    tick(12,0,{freezeMs:520,nack:1});
+    assert.equal(tick(12,0,{freezeMs:520,nack:1})[1],400);
+    for(let i=0;i<9;i++)tick(60,0);
+    assert.equal(tx.screen.receiver.jitterBufferTarget,null);
+});
+test('long-path rescue needs fresh delivery trouble, spare capacity and steady delay',()=>{
+    const p=new SendPolicy();
+    let now=0;
+    const step=(extra={})=>p.observe({now:now+=2000,mbps:.46,rtt:299,auto:true,sound:true,
+        voiceReserve:64000,loss:12,outgoing:{bitrate:45000},feedback:{height:180,fps:7,freezeMs:600},...extra});
+    for(const opt of [{feedback:null},{feedback:{height:1080,fps:30,freezeMs:0}},{mbps:.2},{loss:28},
+            {outgoing:{bitrate:45000,limitation:'cpu'}}]){
+        for(let i=0;i<5;i++)step(opt);
+        assert.equal(p.rescue,false);
+        assert.equal(p.protect,false);
+    }
+    for(let i=0;i<6;i++)step({auto:false});
+    assert.equal(p.protect,false);
+    for(let i=0;i<3;i++)step();
+    assert.equal(p.protect,true);
+    step({rtt:385});
+    assert.equal(p.rescue,false);
+    step({mbps:.2});
+    assert.equal(p.protect,false);
+    for(let i=0;i<6;i++)step();
+    assert.equal(p.rescue,true);
+    for(let i=0;i<6;i++)step({feedback:null,loss:undefined});
+    assert.equal(p.rescue,false);
+    for(let i=0;i<5;i++)step();
+    assert.equal(p.rescue,true);
+    for(let i=0;i<5;i++)step({loss:0});
+    assert.equal(p.rescue,false);
+});
+test('repair requests can reveal a stalled moving screen after retransmission hides losses',()=>{
+    for(const [captureFps,nack,expected] of [[15,2,true],[1,2,false],[15,0,false]]){
+        const p=new SendPolicy();
+        for(let i=1;i<=6;i++)p.observe({now:i*2000,mbps:.46,rtt:299,auto:true,sound:true,
+            voiceReserve:64000,loss:1,outgoing:{bitrate:45000,captureFps,nack:i%2?nack:0},
+            feedback:{height:180,fps:2,freezeMs:0}});
+        assert.equal(p.rescue,expected);
+        assert.equal(p.protect,expected);
+    }
+});
+test('a pinned sender recovers in bounded steps for only the affected viewer',async()=>{
+    const c=new Conference({socketFactory:()=>{}});
+    const p={id:'a',tx:{},pc:{connectionState:'connected'},screenFeedback:true,videoBudget:new VideoBudget()};
+    p.videoBudget.bps=50000;
+    c.peers.set(p.id,p);
+    c.tracks.sound=c.tracks.voice={enabled:true};
+    c.tracks.screen={getSettings:()=>({width:1920,height:1080,frameRate:60})};
+    const row={id:'a',protocol:'udp',rttMs:299,availableMbps:.46,media:[
+        {kind:'screen',direction:'send',width:320,height:180,bitrate:45000},
+        {kind:'voice',direction:'send',bitrate:64000},{kind:'sound',direction:'send',bitrate:30000}]};
+    for(let i=0;i<7;i++){
+        p.delivered={fps:7,height:180,at:Date.now(),loss:12,freezeMs:600};
+        await c.adaptVideo([row]);
+        if(i<3)assert.equal(p.videoBudget.bps,50000);
+    }
+    assert.equal(row.repairRequested,true);
+    assert.equal(row.videoBudgetReason,'long-loss');
+    assert.ok(row.videoCeilingMbps>=.15 && row.videoCeilingMbps<=.192);
+    assert.deepEqual([row.videoTargetHeight,row.videoTargetFps],[360,15]);
+    p.videoBudget.bps=135000;
+    assert.equal(c.encodingQuality(p).height,270);
+    p.videoBudget.bps=110000;
+    assert.equal(c.encodingQuality(p).height,180);
+    p.videoBudget.bps=150000;
+    c.quality={...c.quality,mode:'motion'};
+    assert.equal(c.encodingQuality(p).degradation,'maintain-framerate');
+    c.quality={...c.quality,mode:'balanced'};
+    row.rttMs=399;
+    await c.adaptVideo([row]);
+    assert.equal(p.sendPolicy.rescue,false);
+    assert.equal(c.encodingQuality(p).degradation,'maintain-framerate');
+});
+test('the video recovery floor never borrows audio, stale estimates or queue headroom',()=>{
+    for(const extra of [{availableMbps:null},{rttMs:390},{longLoss:2},{remoteLoss:30},{audioReserve:340000},{sentVideoBps:250000}]){
+        const b=new VideoBudget();
+        b.bps=50000;
+        const sample={availableMbps:.46,rttMs:299,remoteLoss:12,audioReserve:128000,sentVideoBps:45000};
+        b.update(sample,12000000,2000);
+        b.update(sample,12000000,4000);
+        assert.equal(b.update({...sample,longLoss:3,...extra},12000000,6000),50000);
+    }
+});
